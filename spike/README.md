@@ -9,14 +9,15 @@ Findings so far are in `NOTES.md`.
 
 Foundry 14 needs Node.js 24 or 26, on Linux for the portal later. The spike runs in a
 disposable LXC on cn-0001 (VMID 9601, `tabletop-spike`, 10.94.0.60 on the lab bridge
-`vmbr9400`), with this repository's `spike/` and `.local/foundry/14.371/` copied to
-`/srv/tabletop/`. The LXC can be destroyed when the spike is done: `pct destroy 9601`.
+`vmbr9400`), with this repository's `spike/` copied to `/srv/tabletop/spike/` and Foundry
+unpacked to `/srv/foundry/14.371/` (`FOUNDRY_DIR`; never under a dot folder, see
+NOTES). The LXC can be destroyed when the spike is done: `pct destroy 9601`.
 
 ## What the owner does by hand
 
 1. **Get Foundry.** On foundryvtt.com, under your profile's purchased licenses, choose
    version **14.371**, operating system **Node.js**, and download the zip. It is unpacked
-   to `.local/foundry/14.371/`, so that `main.js` is there.
+   to `/srv/foundry/14.371/` in the LXC, so that `main.js` is there.
 2. **License and EULA** (when asked): while table 1 runs, open the tunnel the agent gives
    you (it forwards a local port to table 1's Unix socket), enter your license key on
    `/play/1/license` and accept the EULA there.

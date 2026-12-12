@@ -6,7 +6,9 @@ import http, { type IncomingHttpHeaders } from "node:http";
 import { resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
-export const FOUNDRY_DIR = resolve(ROOT, ".local/foundry/14.371");
+// Not under a dot folder: Foundry sends license.html with Express sendFile, which refuses
+// any path with a dot segment (the EULA dialog then fails with 404).
+export const FOUNDRY_DIR = process.env.FOUNDRY_DIR ?? "/srv/foundry/14.371";
 export const worldsDir = resolve(ROOT, ".local/campaigns");
 export const dataPath = (n: number): string => resolve(ROOT, `.local/tables/${n}`);
 export const socketPath = (n: number): string => resolve(dataPath(n), "foundry.sock");

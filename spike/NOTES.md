@@ -37,3 +37,27 @@ the portal goes to `docs/spike-findings.md` in Task 6.
 - A second process on the same data path fails with "Foundry VTT cannot start in this
   directory which is already locked by another process". After a SIGTERM exit the lock is
   released; a new start works at once.
+
+## Task 1: license and EULA
+
+- Entering the key (`POST /play/1/license` with `licenseKey`) writes `Config/license.json`
+  with `host`, `license`, `version`, `time`. The server then still needs a signature.
+- The EULA dialog loads `/play/<n>/license.html`, which Foundry sends with Express
+  `sendFile(<install root>/license.html)`. With the install under `.local/` that answered
+  404, because Express refuses paths with a dot segment, and the dialog stayed blank.
+  The install must not live under a dot folder: the spike now uses `/srv/foundry/14.371`
+  (`FOUNDRY_DIR`), and test 1 checks `license.html` answers 200.
+- Agreeing posts to `/play/<n>/license` again (anything without `decline`); the server then
+  calls the license server (`LICENSE_SIGNATURE_URL`, needs egress) and adds `signature` to
+  `license.json`. Log: "License signature successfully created", then "Software license
+  verification succeeded". `decline` clears the key and quits the process.
+- Files in `Config/` afterwards: `license.json` (835 bytes, keys `host`, `license`,
+  `version`, `time`, `signature`), `options.json`, and a directory `options.json.lock`.
+- Copying `license.json` to `.local/tables/2/Config/` lets table 2 start without the
+  license page on the same machine: `/play/2` redirects to `/play/2/setup`, log
+  "Software license verification succeeded". Whether it holds on another machine is open:
+  `host` is Foundry's service id.
+- After signing, `GET /play/<n>/license` redirects to `/` and ignores the route prefix.
+  Harmless, but the portal should not send people there.
+- The portal can do this without a person typing the key: post the key from the secret,
+  then post the agreement once the emergency admin has accepted the EULA in the portal.

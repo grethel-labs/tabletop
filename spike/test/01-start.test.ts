@@ -16,6 +16,10 @@ test("table 1 answers under /play/1 on its Unix socket and opens no TCP port", a
     assert.ok(entry.status >= 300 && entry.status < 400, `entry answered ${entry.status}`);
     assert.match(String(entry.headers.location ?? ""), /\/play\/1\/(license|setup|join|auth)$/);
 
+    // The EULA dialog loads this file; Express refuses to send it from a path under a dot folder.
+    const eula = await request(table, "/play/1/license.html");
+    assert.equal(eula.status, 200, `license.html answered ${eula.status}`);
+
     const tcp = execFileSync("ss", ["-ltnp"], { encoding: "utf8" });
     assert.doesNotMatch(tcp, new RegExp(`pid=${table.pid},`), "Foundry opened a TCP listener");
   } finally {
