@@ -42,10 +42,15 @@ these again before the new build is allowed.
 ```
 <table dir>/Config/options.json        written by the portal
 <table dir>/Config/license.json        written by Foundry (key, then signature)
-<table dir>/Data/systems/dnd5e  ->     shared system folder (symlink)
+<table dir>/Data/systems/dnd5e         the table's own writable copy of the shared system
+<table dir>/Data/modules/<id>          the table's own writable copy of a shared module
 <table dir>/Data/worlds/<id>    ->     campaign world folder (symlink)
 <table dir>/foundry.sock               while running
 ```
+
+Foundry writes to a package's LevelDB compendium packs and locks them while a world runs, so
+a system or module folder cannot be read-only or shared by two running tables (tried,
+`docs/tried.md`).
 
 ## World
 

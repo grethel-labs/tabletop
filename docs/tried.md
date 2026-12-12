@@ -51,6 +51,13 @@ tables would leave the second without compendiums. Two tables at once were not t
 (only one license is available for tries); the lock was shown with a second process
 opening one pack.
 
+Since then each table runs its own writable copy of every shared system and module
+(`Table.start` copies them into `Data/systems` and `Data/modules`; `shared/` stays read-only).
+Tried on 2026-12-12 against Foundry 14.371 in the test container, without root's permission
+override and with the read-only dnd5e copy as `shared/systems`: the world loaded, all 23
+dnd5e compendiums connected with no errors in the log, the index requests worked (885 and 23
+entries), and nothing was written into the read-only source.
+
 ## Not tried
 
 - Admin sign-in rate limits on the real Foundry.

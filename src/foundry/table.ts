@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { hkdfSync, pbkdf2Sync } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { hkdfSync, pbkdf2Sync, randomBytes } from "node:crypto";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import http, { type IncomingHttpHeaders } from "node:http";
 import net from "node:net";
 import { resolve } from "node:path";
@@ -173,18 +173,11 @@ export class Table {
   #link(worldId: string | undefined): void {
     const data = resolve(this.dir, "Data");
     for (const sub of ["systems", "modules", "worlds"]) mkdirSync(resolve(data, sub), { recursive: true });
-    link(resolve(data, "systems/dnd5e"), resolve(this.layout.shared.systems, "dnd5e"));
-
-    const modules = new Set<string>();
-    for (const entry of readdirSync(this.layout.shared.modules, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      modules.add(entry.name);
-      link(resolve(data, "modules", entry.name), resolve(this.layout.shared.modules, entry.name));
+    if (!existsSync(resolve(this.layout.shared.systems, "dnd5e/system.json"))) {
+      throw new Error(`table ${this.n}: the dnd5e system is not installed in ${this.layout.shared.systems}`);
     }
-    for (const name of readdirSync(resolve(data, "modules"))) {
-      const at = resolve(data, "modules", name);
-      if (!modules.has(name) && isLink(at)) unlinkSync(at);
-    }
+    syncPackages(this.layout.shared.systems, resolve(data, "systems"), "system.json", { removeOthers: false });
+    syncPackages(this.layout.shared.modules, resolve(data, "modules"), "module.json", { removeOthers: true });
 
     unlinkCampaign(this.dir);
     // Foundry makes Data/assets a folder with only its README when no world is linked.
@@ -285,6 +278,64 @@ export async function cleanStale(layout: Layout): Promise<number[]> {
     rmSync(lockDir(dir), { recursive: true, force: true });
   }
   return busy.sort((a, b) => a - b);
+}
+
+// Each table runs its own writable copy of every shared system and module: Foundry writes to a
+// package's LevelDB compendium packs and holds their locks while a world runs (docs/tried.md), and
+// shared/ stays read-only. A copy is made when it is missing or its manifest's version differs from
+// the shared one, in a temp folder next to it, then renamed into place. With removeOthers, copies of
+// packages no longer in shared are removed. Foundry's README.txt and other plain files stay.
+function syncPackages(shared: string, target: string, manifest: string, { removeOthers }: { removeOthers: boolean }): void {
+  // Leftovers of a copy that did not finish; Foundry would find them as packages.
+  for (const name of readdirSync(target)) if (name.startsWith(".copy-") || name.startsWith(".old-")) rmSync(resolve(target, name), { recursive: true, force: true });
+  const wanted = new Set<string>();
+  for (const entry of readdirSync(shared, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    wanted.add(entry.name);
+    const source = resolve(shared, entry.name);
+    const at = resolve(target, entry.name);
+    const have = versionOf(at, manifest);
+    if (isLink(at)) unlinkSync(at);
+    else if (have !== undefined && have === versionOf(source, manifest)) continue;
+    const tmp = resolve(target, `.copy-${entry.name}-${randomBytes(4).toString("hex")}`);
+    cpSync(source, tmp, { recursive: true });
+    makeWritable(tmp);
+    if (existsSync(at)) {
+      const old = resolve(target, `.old-${entry.name}-${randomBytes(4).toString("hex")}`);
+      renameSync(at, old);
+      renameSync(tmp, at);
+      rmSync(old, { recursive: true, force: true });
+    } else {
+      renameSync(tmp, at);
+    }
+  }
+  if (!removeOthers) return;
+  for (const entry of readdirSync(target, { withFileTypes: true })) {
+    if (wanted.has(entry.name)) continue;
+    const at = resolve(target, entry.name);
+    if (entry.isSymbolicLink()) unlinkSync(at);
+    else if (entry.isDirectory()) rmSync(at, { recursive: true, force: true });
+  }
+}
+
+// The manifest's version, or undefined when it cannot be read; then the copy is made again.
+function versionOf(dir: string, manifest: string): string | undefined {
+  try {
+    const version = JSON.parse(readFileSync(resolve(dir, manifest), "utf8")).version;
+    return version === undefined ? undefined : String(version);
+  } catch {
+    return undefined;
+  }
+}
+
+// The copy keeps the read-only modes of shared/: folders become 0755 and files 0644.
+function makeWritable(dir: string): void {
+  chmodSync(dir, 0o755);
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const at = resolve(dir, entry.name);
+    if (entry.isDirectory()) makeWritable(at);
+    else if (entry.isFile()) chmodSync(at, 0o644);
+  }
 }
 
 // Foundry's data path lock (proper-lockfile): a directory next to options.json.

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { pbkdf2Sync } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { CampaignStore } from "../src/campaigns.ts";
@@ -18,15 +18,31 @@ const ORIGIN = "http://localhost";
 function setup(): { layout: Layout; store: CampaignStore; root: string } {
   const root = mkdtempSync(resolve(tmpdir(), "table-"));
   const layout = ensureLayout(resolve(root, "data"), resolve(root, "cache"));
+  // Installed read-only, as installDnd5e and module installs leave them.
   const system = resolve(layout.shared.systems, "dnd5e");
-  mkdirSync(system);
+  mkdirSync(resolve(system, "packs/items"), { recursive: true });
   writeFileSync(resolve(system, "system.json"), JSON.stringify({ id: "dnd5e", version: "6.1.2" }));
+  writeFileSync(resolve(system, "packs/items/CURRENT"), "MANIFEST-000001\n");
+  readOnly(system);
   const module = resolve(layout.shared.modules, "some-module");
   mkdirSync(module);
-  writeFileSync(resolve(module, "module.json"), JSON.stringify({ id: "some-module" }));
+  writeFileSync(resolve(module, "module.json"), JSON.stringify({ id: "some-module", version: "1.0.0" }));
+  readOnly(module);
   for (const n of [1, 2]) signFakeLicense(resolve(layout.tables, String(n)));
   return { layout, store: new CampaignStore(layout, { coreVersion: "14.371", systemVersion: "6.1.2" }), root };
 }
+
+function readOnly(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const at = resolve(dir, entry.name);
+    if (entry.isDirectory()) readOnly(at);
+    else chmodSync(at, 0o444);
+  }
+  chmodSync(dir, 0o555);
+}
+
+// The owner may write it: what Foundry, running as the portal's user, needs for LevelDB packs.
+const ownerWritable = (at: string): boolean => (statSync(at).mode & 0o200) !== 0;
 
 // A license.json the fake takes as signed (it trusts any signature).
 function signFakeLicense(tableDir: string): void {
@@ -55,7 +71,7 @@ async function until(what: string, check: () => boolean, ms = 10_000): Promise<v
   }
 }
 
-test("start without a world writes options.json and admin.txt, links the system and modules", { timeout: 60_000 }, async () => {
+test("start without a world writes options.json and admin.txt and copies the system and modules", { timeout: 60_000 }, async () => {
   const { layout } = setup();
   const table = new Table(1, layout, RELEASE, KEY);
   const dir = resolve(layout.tables, "1");
@@ -76,8 +92,18 @@ test("start without a world writes options.json and admin.txt, links the system 
     const admin = readFileSync(resolve(dir, "Config/admin.txt"), "utf8");
     assert.equal(admin, pbkdf2Sync(adminPassword(KEY, 1), passwordSalt(KEY), 1000, 64, "sha512").toString("hex"));
 
-    assert.equal(readlinkSync(resolve(dir, "Data/systems/dnd5e")), resolve(layout.shared.systems, "dnd5e"));
-    assert.equal(readlinkSync(resolve(dir, "Data/modules/some-module")), resolve(layout.shared.modules, "some-module"));
+    // Each table runs its own writable copy of the system and the modules; shared/ stays read-only.
+    for (const copy of ["Data/systems/dnd5e", "Data/modules/some-module"]) {
+      const at = resolve(dir, copy);
+      assert.ok(!isLink(at) && statSync(at).isDirectory(), `${copy} is not a directory of its own`);
+      assert.ok(ownerWritable(at), `${copy} is not writable`);
+    }
+    for (const file of ["Data/systems/dnd5e/system.json", "Data/systems/dnd5e/packs/items/CURRENT", "Data/modules/some-module/module.json"]) {
+      assert.ok(ownerWritable(resolve(dir, file)), `${file} is not writable`);
+    }
+    assert.ok(ownerWritable(resolve(dir, "Data/systems/dnd5e/packs/items")));
+    assert.equal(statSync(resolve(layout.shared.systems, "dnd5e")).mode & 0o777, 0o555, "shared/ was changed");
+    assert.equal(statSync(resolve(layout.shared.systems, "dnd5e/system.json")).mode & 0o777, 0o444, "shared/ was changed");
     assert.equal(isLink(resolve(dir, "Data/assets")), false, "assets linked without a world");
 
     // Foundry colours its log levels; the table's log has the plain text.
@@ -119,7 +145,7 @@ test("start with a world loads it; stop leaves no socket, no world link and no a
   assert.equal(existsSync(table.socketPath), false, "the socket was left behind");
   assert.equal(existsSync(resolve(dir, "Data/worlds", c.id)) || isLink(resolve(dir, "Data/worlds", c.id)), false, "the world link was left behind");
   assert.equal(isLink(resolve(dir, "Data/assets")), false, "the assets link was left behind");
-  assert.ok(isLink(resolve(dir, "Data/systems/dnd5e")), "the system link was removed");
+  assert.ok(existsSync(resolve(dir, "Data/systems/dnd5e/system.json")), "the system copy was removed");
   assert.ok(existsSync(resolve(layout.campaigns, c.id, "world/world.json")), "the world itself was touched");
 });
 
@@ -281,4 +307,74 @@ test("the table opens no TCP port, ss lists its socket with the child's pid, and
 test("status of a table that never started", async () => {
   const { layout } = setup();
   assert.deepEqual(await new Table(1, layout, RELEASE, KEY).status(), { running: false, active: false, users: 0 });
+});
+
+test("a second start with the same versions does not copy again; a new version in shared does", { timeout: 60_000 }, async () => {
+  const { layout } = setup();
+  const table = new Table(1, layout, RELEASE, KEY);
+  const copy = resolve(layout.tables, "1/Data/systems/dnd5e");
+  await table.start();
+  await table.stop();
+  const first = statSync(resolve(copy, "system.json")).ino;
+  writeFileSync(resolve(copy, "packs/items/000003.log"), "written by Foundry");
+
+  await table.start();
+  await table.stop();
+  assert.equal(statSync(resolve(copy, "system.json")).ino, first, "the same version was copied again");
+  assert.ok(existsSync(resolve(copy, "packs/items/000003.log")), "the table's pack files were replaced");
+
+  const shared = resolve(layout.shared.systems, "dnd5e/system.json");
+  chmodSync(shared, 0o644);
+  writeFileSync(shared, JSON.stringify({ id: "dnd5e", version: "6.1.3" }));
+  chmodSync(shared, 0o444);
+  await table.start();
+  try {
+    assert.equal(JSON.parse(readFileSync(resolve(copy, "system.json"), "utf8")).version, "6.1.3");
+    assert.equal(existsSync(resolve(copy, "packs/items/000003.log")), false, "the old copy's files are still there");
+    assert.ok(ownerWritable(resolve(copy, "system.json")));
+  } finally {
+    await table.stop();
+  }
+  // No temp or old folders are left next to the copy, where Foundry would find them.
+  assert.deepEqual(readdirSync(resolve(layout.tables, "1/Data/systems")).sort(), ["README.txt", "dnd5e"]);
+});
+
+test("two tables have separate copies", { timeout: 60_000 }, async () => {
+  const { layout } = setup();
+  const one = new Table(1, layout, RELEASE, KEY);
+  const two = new Table(2, layout, RELEASE, KEY);
+  await one.start();
+  await two.start();
+  try {
+    const a = statSync(resolve(layout.tables, "1/Data/systems/dnd5e/packs/items/CURRENT"));
+    const b = statSync(resolve(layout.tables, "2/Data/systems/dnd5e/packs/items/CURRENT"));
+    assert.notEqual(a.ino, b.ino, "the tables share the pack files");
+  } finally {
+    await one.stop();
+    await two.stop();
+  }
+});
+
+test("a module taken out of shared/modules goes from the table; an old link is replaced by a copy", { timeout: 60_000 }, async () => {
+  const { layout, root } = setup();
+  const data = resolve(layout.tables, "1/Data");
+  const table = new Table(1, layout, RELEASE, KEY);
+  await table.start();
+  await table.stop();
+  assert.ok(existsSync(resolve(data, "modules/some-module/module.json")));
+
+  // Taking it out of shared (the shared folder is read-only, so move it aside).
+  chmodSync(layout.shared.modules, 0o755);
+  chmodSync(resolve(layout.shared.modules, "some-module"), 0o755);
+  mkdirSync(resolve(root, "aside"));
+  renameSync(resolve(layout.shared.modules, "some-module"), resolve(root, "aside/some-module"));
+  // A table from before per-table copies: the system is a link into shared.
+  rmSync(resolve(data, "systems/dnd5e"), { recursive: true, force: true });
+  symlinkSync(resolve(layout.shared.systems, "dnd5e"), resolve(data, "systems/dnd5e"), "dir");
+  await table.start();
+  await table.stop();
+  assert.equal(existsSync(resolve(data, "modules/some-module")), false, "the removed module's copy is still there");
+  assert.ok(existsSync(resolve(data, "modules/README.txt")), "Foundry's README was removed");
+  assert.ok(!isLink(resolve(data, "systems/dnd5e")) && ownerWritable(resolve(data, "systems/dnd5e/system.json")));
+  assert.ok(existsSync(resolve(layout.shared.systems, "dnd5e/system.json")), "the link's target was removed");
 });
