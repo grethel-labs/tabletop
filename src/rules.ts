@@ -7,8 +7,8 @@ export type LoadDecision = { ok: true } | { ok: false; reason: "not-member" | "i
 
 // A removed member counts as no member.
 function roleOf(p: Person, c: Campaign): Role | undefined {
-  const role = c.members[p.uid];
-  return role === "removed" ? undefined : role;
+  const role = Object.hasOwn(c.members, p.uid) ? c.members[p.uid] : undefined;
+  return role === "gm" || role === "player" ? role : undefined;
 }
 
 function isMember(p: Person, c: Campaign): boolean {

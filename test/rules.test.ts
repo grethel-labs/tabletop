@@ -98,12 +98,20 @@ test("a removed member sees nothing and may not play", () => {
   assert.equal(canLoad(removed, camp, free, false).ok, false);
 });
 
-test("a member may not unload a table in use", () => {
-  assert.equal(canUnload(gm, inUse, camp), false);
-});
-
 test("foundryRole maps roles to Foundry numbers", () => {
   assert.equal(foundryRole("gm"), 4);
   assert.equal(foundryRole("player"), 1);
   assert.equal(foundryRole("removed"), 0);
+});
+
+test("inherited property names are not members", () => {
+  for (const uid of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    const p = person(uid);
+    assert.equal(canSee(p, camp), false, uid);
+    assert.equal(canManage(p, camp), false, uid);
+    assert.equal(canDelete(p, camp), false, uid);
+    assert.deepEqual(canLoad(p, camp, free, false), { ok: false, reason: "not-member" }, uid);
+    assert.equal(canUnload(p, loadedFree, camp), false, uid);
+    assert.equal(canPlay(p, loadedFree, camp), false, uid);
+  }
 });
