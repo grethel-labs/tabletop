@@ -4,8 +4,8 @@ What we assumed about Foundry, what Foundry 14.371 (Node.js build) did, and how 
 The spike is in `spike/`; raw notes are in `spike/NOTES.md`. Plan:
 `docs/superpowers/plans/2026-12-12-foundry-spike.md`.
 
-**Where it ran.** A disposable unprivileged Debian 13 LXC on cn-0001 (VMID 9601,
-`tabletop-spike`, lab bridge `vmbr9400`), Node.js 24.24.0, dnd5e `release-6.1.2`. The owner
+**Where it ran.** A disposable unprivileged Debian 13 LXC on a lab host
+(`tabletop-spike`, on an isolated lab bridge), Node.js 24.24.0, dnd5e `release-6.1.2`. The owner
 entered the license key and accepted the EULA in Foundry's own page.
 
 **Evidence.** `cd /srv/tabletop/spike && npm test` (five test files, run one at a time)

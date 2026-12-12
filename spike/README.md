@@ -8,10 +8,9 @@ Findings so far are in `NOTES.md`.
 ## Where it runs
 
 Foundry 14 needs Node.js 24 or 26, on Linux for the portal later. The spike runs in a
-disposable LXC on cn-0001 (VMID 9601, `tabletop-spike`, 10.94.0.60 on the lab bridge
-`vmbr9400`), with this repository's `spike/` copied to `/srv/tabletop/spike/` and Foundry
+disposable LXC on a lab host (`tabletop-spike`, on an isolated lab bridge), with this repository's `spike/` copied to `/srv/tabletop/spike/` and Foundry
 unpacked to `/srv/foundry/14.371/` (`FOUNDRY_DIR`; never under a dot folder, see
-NOTES). The LXC can be destroyed when the spike is done: `pct destroy 9601`.
+NOTES). The LXC can be destroyed when the spike is done: `pct destroy <vmid>` on the lab host.
 
 ## What the owner does by hand
 
