@@ -19,6 +19,11 @@ import { foundryDir, usingFake } from "../helpers/foundry-dir.ts";
 
 const FOUNDRY = foundryDir();
 const FAKE = usingFake();
+// The fake must never run on a table someone named: it may hold the owner's signed license.
+if (FAKE && process.env.TABLETOP_TEST_TABLE_DIR) {
+  throw new Error("TABLETOP_TEST_TABLE_DIR is set but TABLETOP_TEST_FOUNDRY is not: the fake would start on that "
+    + "table and could rewrite its license. Set TABLETOP_TEST_FOUNDRY to the real install, or unset TABLETOP_TEST_TABLE_DIR.");
+}
 const PREFIX = "play/1";
 const ORIGIN = "http://localhost";
 const SCRATCH = mkdtempSync(resolve(tmpdir(), "contract-"));
@@ -354,7 +359,7 @@ const users = async (socket: string): Promise<number> => (await status(socket)).
 before(async () => {
   mkdirSync(resolve(TABLE, "Config"), { recursive: true });
   linkSystem(TABLE);
-  if (FAKE) await signFakeLicense(TABLE);
+  if (FAKE && !existsSync(resolve(TABLE, "Config/license.json"))) await signFakeLicense(TABLE);
   else assert.ok(existsSync(resolve(TABLE, "Config/license.json")), `${TABLE} holds no license; the real Foundry needs a signed one`);
 });
 
@@ -375,8 +380,11 @@ test("a table answers under /play/1 on its Unix socket only", { timeout: 120_000
     const entry = await request(table.socket, `/${PREFIX}`);
     assert.equal(entry.status, 302);
     assert.equal(entry.headers.location, `/${PREFIX}/setup`);
-    // Without an administrator password setup is open to anyone who reaches the table.
-    assert.equal((await request(table.socket, `/${PREFIX}/setup`)).status, 200);
+    // Without an administrator password (Config/admin.txt) setup is open to anyone who reaches
+    // the table; with one, a visitor is sent to /auth.
+    const setup = await request(table.socket, `/${PREFIX}/setup`);
+    if (existsSync(resolve(TABLE, "Config/admin.txt"))) assert.equal(setup.headers.location, `/${PREFIX}/auth`);
+    else assert.equal(setup.status, 200);
     const slash = await request(table.socket, `/${PREFIX}/`);
     assert.equal(slash.status, 302);
     assert.equal(slash.headers.location, `/${PREFIX}`);
@@ -450,6 +458,32 @@ test("a stale socket file stops the next start until it is removed", { timeout: 
 
   const table = await startTable();
   await table.stop();
+});
+
+test("two processes started at once on one data path: exactly one wins", { timeout: 120_000 }, async () => {
+  writeOptions(TABLE);
+  rmSync(socketOf(TABLE), { force: true });
+  const runs = [spawnFoundry(TABLE), spawnFoundry(TABLE)];
+  try {
+    const loser = await Promise.race(runs.map((r, i) => r.exited.then(() => i)));
+    const winner = runs[1 - loser];
+    assert.notEqual(runs[loser].child.exitCode, 0, "a process exited cleanly");
+    assert.match(runs[loser].log(), /already locked by another process|Lock file is already being held/);
+    await until("the winner answers", async () => {
+      try {
+        return (await status(winner.socket)).version === "14.371";
+      } catch {
+        return false;
+      }
+    }, 30_000);
+    assert.equal(winner.child.exitCode, null, "the winner exited too");
+    assert.ok(existsSync(resolve(TABLE, "Config/options.json.lock")), "the winner holds no lock");
+  } finally {
+    for (const r of runs) if (r.child.exitCode === null && r.child.signalCode === null) r.child.kill("SIGKILL");
+    await Promise.all(runs.map((r) => r.exited));
+    rmSync(resolve(TABLE, "Config/options.json.lock"), { recursive: true, force: true });
+    rmSync(socketOf(TABLE), { force: true });
+  }
 });
 
 test("after a SIGKILL the lock holds until its directory is removed", { timeout: 120_000 }, async () => {

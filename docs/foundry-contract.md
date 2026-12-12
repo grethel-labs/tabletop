@@ -13,7 +13,9 @@ these again before the new build is allowed.
 
 ## One table
 
-- Start: `node <release>/main.js --dataPath=<table dir> --noupnp [--world=<id>]`.
+- Start: `node <release>/main.js --dataPath=<table dir> --noupnp --noipdiscovery
+  [--world=<id>]`. `--noipdiscovery` must be on the command line: `noIPDiscovery` in
+  `options.json` is ignored (tried: no effect).
 - `<table dir>/Config/options.json`:
   `{"unixSocket": "<table dir>/foundry.sock", "routePrefix": "play/<n>", "upnp": false,
   "updateChannel": "stable"}`. The portal also sets an admin password (see Setup).
@@ -24,8 +26,15 @@ these again before the new build is allowed.
   server without one.
 - Stop: SIGTERM, then remove the socket file after the process exits. Wait up to 15 s,
   then SIGKILL. Live changes are on disk after a SIGTERM exit.
+- Foundry sets its signal handlers only after IP discovery, which takes about 1.5-2 s
+  after the socket first answers (5 s timeout per query). A SIGTERM after that exits with
+  0 and removes the socket. A SIGTERM before that kills the process by the signal (exit
+  code null, signal SIGTERM) and leaves the socket. Both are a clean stop. With
+  `--noipdiscovery` there is no such window (tried right after the first answer: exit 0).
 - One process per data path: a second start fails with "already locked by another
-  process".
+  process". The lock is the directory `Config/options.json.lock`. A stop by signal frees
+  it. After a SIGKILL it blocks the next start until it is 10 s old or removed.
+- A socket file left behind makes the next start fail with `EADDRINUSE`: remove it first.
 
 ## Folders
 
@@ -55,6 +64,9 @@ these again before the new build is allowed.
 - `passwordSalt`: 64 hex characters, used as text. `password`:
   `pbkdf2(password, passwordSalt, 1000, 64, "sha512")` as hex.
 - Roles: 4 Gamemaster, 1 Player, 0 no access (refused before the password is checked).
+- `name` must be unique in the world: Foundry refuses a second user with the same name
+  ("User names must be unique, but the name ... is already taken."). Tried on create; the
+  same check on rename is read from Foundry's code.
 - Write only while the world is stopped. While it runs, use the socket (below).
 
 ## Join (server-side)
@@ -92,8 +104,9 @@ these again before the new build is allowed.
 
 - `GET /play/<n>/api/status`, no session needed:
   `{"active":true,"version":"14.371","world":"<id>","system":"dnd5e",
-  "systemVersion":"6.1.2","users":<connected>,"uptime":<s>}`; without a world
-  `{"active":false,"version":"14.371"}`.
+  "systemVersion":"6.1.2","users":<connected>,"uptime":<ms>}`; without a world
+  `{"active":false,"version":"14.371"}`. `uptime` is milliseconds since the world was
+  launched.
 - `users` counts signed-in users with an open socket. A socket without a valid session is
   not counted. It rose and fell at once on connect and on a clean disconnect. An unclean
   drop (sleep, lost network) was not tried; with `pingTimeout` 600 s such a player may
@@ -108,7 +121,8 @@ these again before the new build is allowed.
 - Create: `emit("modifyDocument", {type: "User", action: "create", operation: {data:
   [{_id, name, role, password}], keepId: true, modifiedTime: <ms>, render: true}}, ack)`.
   The password is sent in plain text over the local socket; Foundry hashes it. The ack's
-  `result[0]._id` is the new id; errors come as `ack.error`.
+  `result[0]._id` is the new id; errors come as `ack.error`. Other connected players get
+  the change as a `modifyDocument` event without the password (tried).
 - Update (block): `{type: "User", action: "update", operation: {updates: [{_id, role:
   0}], diff: true, modifiedTime: <ms>, render: true}}`. Foundry then disconnects the
   user's open socket ("io server disconnect"), their old session no longer opens `/game`,
@@ -142,7 +156,7 @@ these again before the new build is allowed.
 ## Egress
 
 - Run time: `foundryvtt.com` (license signing `/_api/license/sign/`, update check,
-  package auth), `ip.foundryvtt.com` (IP discovery; try the `noIPDiscovery` option).
+  package auth), `ip.foundryvtt.com` (IP discovery; not used with `--noipdiscovery`).
 - Release download: `foundryvtt.com` (signed URL from `/_api/license/download/` with the
   account), then `r2.foundryvtt.com` (the zip, URL valid 5 minutes).
 - Systems and modules from GitHub releases: `github.com`, then
