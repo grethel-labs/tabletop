@@ -65,12 +65,17 @@ these again before the new build is allowed.
   `Sec-Fetch-Site: same-origin`); otherwise `400 {"error":"The request could not be
   processed."}`.
 - Success: `200 {"request":"join","status":"success","message":"JOIN.LoginSuccess",
-  "redirect":"/play/<n>/game"}`. Failure: 401; after 10 failures in 5 minutes per user and
+  "redirect":"/play/<n>/game"}`. A wrong password or a blocked user is refused (code
+  401 in Foundry's source; the tests check only the refusal). After 10 failures in 5 minutes per user and
   device, 429 with `Retry-After`.
 - Cookies: `session=<id>` is set twice; the **last** one is valid (Max-Age 86400,
   `Path=/`, HttpOnly, `SameSite=Strict`, `Secure` only with TLS or `proxySSL`). Also
-  `device-<userId>` (30 days). The portal hands `session` to the browser on
-  `Path=/play/<n>/`.
+  `device-<userId>` (30 days).
+- Handoff: the portal answers the player's request with `302 /play/<n>/game` and
+  `Set-Cookie: session=<id>; Path=/play/<n>/; HttpOnly; SameSite=Strict`. Tried in
+  `04-proxy.test.ts` and in Chromium, for two tables in one browser.
+- Sessions live in Foundry's memory: after a restart every old session is gone and the
+  player needs a new handoff.
 
 ## Proxy
 
@@ -89,8 +94,12 @@ these again before the new build is allowed.
   `{"active":true,"version":"14.371","world":"<id>","system":"dnd5e",
   "systemVersion":"6.1.2","users":<connected>,"uptime":<s>}`; without a world
   `{"active":false,"version":"14.371"}`.
-- `users` is the number of connected players; it changes at once on connect and
-  disconnect. "Table in use" means `users > 0`.
+- `users` counts signed-in users with an open socket. A socket without a valid session is
+  not counted. It rose and fell at once on connect and on a clean disconnect. An unclean
+  drop (sleep, lost network) was not tried; with `pingTimeout` 600 s such a player may
+  stay counted for up to about 10 minutes.
+- "Table in use" means `users > 0`. The portal's own Gamemaster socket counts too, so the
+  portal opens it only for a change and closes it right after.
 
 ## Live user changes
 
@@ -101,13 +110,20 @@ these again before the new build is allowed.
   The password is sent in plain text over the local socket; Foundry hashes it. The ack's
   `result[0]._id` is the new id; errors come as `ack.error`.
 - Update (block): `{type: "User", action: "update", operation: {updates: [{_id, role:
-  0}], diff: true, modifiedTime: <ms>, render: true}}`.
+  0}], diff: true, modifiedTime: <ms>, render: true}}`. Foundry then disconnects the
+  user's open socket ("io server disconnect"), their old session no longer opens `/game`,
+  and a new join is refused.
+- The Gamemaster socket needs a Gamemaster user's session. Use a dedicated portal user
+  (role 4), not a person's, or that person shows as online while the portal works.
 
 ## License
 
 - `POST /play/<n>/license` with `licenseKey`, then a second POST to accept the EULA
   (anything without `decline`; `decline` clears the key and quits).
-- Result: signed `Config/license.json`. A copy starts another table on the same machine.
+- Result: signed `Config/license.json`.
+- Each table gets its own license key. Running two tables on one key is the spec's
+  anti-goal. The spike copied one `license.json` to a second table only to learn how the
+  file behaves (it started, on the same machine); the portal must not do that.
 
 ## Setup
 
@@ -115,6 +131,13 @@ these again before the new build is allowed.
   open. Players never see it. Not tried in the spike: Foundry's code hashes it with
   `passwordSalt` and writes `Config/admin.txt` (`setAdministratorPassword`); plan 2 tests
   how to set it before the first start.
+- Without an admin password every request counts as admin (`authenticateAdmin` returns
+  success when none is set), so this is required, not optional.
+- Open question for plan 2: `externalAdminAuth` (off by default) takes the admin identity
+  from the headers `x-admin-user` and `x-admin-secret` instead of the form, needs
+  `adminUsername`, `adminPassword` and a Unix socket or TLS, and switches the `session`
+  cookie to `SameSite=Lax`. It could let the portal act as admin without a form; it was
+  not tried. The proxy must strip these headers from players' requests either way.
 
 ## Egress
 

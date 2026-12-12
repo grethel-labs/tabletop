@@ -183,3 +183,20 @@ the portal goes to `docs/spike-findings.md` in Task 6.
 - So the portal can add a member to a running campaign or block one without a restart,
   if it holds a Gamemaster session on that table. For a stopped campaign it writes the
   database directly (Task 3).
+
+## After the final review
+
+- `api/status` `users`: a Socket.IO client with no valid session connects but is not
+  counted; a Gamemaster socket is counted (1 with only the GM, 2 with GM and a player).
+- Live role change to 0: the blocked user's open socket was disconnected by the server
+  ("io server disconnect") within the 5 s wait; their old session cookie then answered
+  `/play/1/game` with `302 /play/1/join`.
+- After a Foundry restart an old session cookie leads to `/join`: sessions are in memory.
+- Handoff: `GET /handoff/<n>/<name>` on the spike proxy joins server-side and answers
+  `302 /play/<n>/game` with `Set-Cookie: session=<id>; Path=/play/<n>/; HttpOnly;
+  SameSite=Strict`. Works in `04-proxy.test.ts` and in Chromium for tables 1 and 2 in
+  one browser.
+- `externalAdminAuth` (code): off by default; with it the admin identity comes from the
+  `x-admin-user` / `x-admin-secret` headers, it needs `adminUsername`, `adminPassword` and
+  a socket or TLS, and `session` becomes `SameSite=Lax`. Without an admin password
+  `authenticateAdmin` returns success for every request. Not tried.

@@ -56,8 +56,16 @@ test("one browser keeps a session on both tables, and an idle WebSocket stays op
     await linkWorld(n, id);
     tables.push(await startTable(n, { world: id }));
   }
-  const proxy = await startProxy();
+  const proxy = await startProxy({ passwords: { alice: { 1: "pw-1", 2: "pw-2" } } });
   try {
+    // The portal's way in: it joins server-side and hands the session to the browser.
+    const handed = new Jar();
+    const handoff = await handed.fetch(`${ORIGIN}/handoff/1/alice`);
+    assert.equal(handoff.status, 302, `handoff answered ${handoff.status}`);
+    assert.equal(handoff.headers.get("location"), "/play/1/game");
+    assert.match(handoff.headers.getSetCookie().join("\n"), /^session=[^;]+;.*Path=\/play\/1\//m);
+    assert.equal((await handed.fetch(`${ORIGIN}/play/1/game`)).status, 200, "handed-off session did not open the game");
+
     const jar = new Jar();
     await joinThroughProxy(jar, 1, "alice", "pw-1");
     await joinThroughProxy(jar, 2, "alice", "pw-2");

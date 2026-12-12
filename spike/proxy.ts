@@ -3,10 +3,16 @@
 import http from "node:http";
 import { createProxyServer } from "http-proxy-3";
 import { socketPath } from "./lib/foundry.ts";
+import { join, userId } from "./lib/users.ts";
 
 const ROUTE = /^\/play\/([12])(\/|$|\?)/;
+const HANDOFF = /^\/handoff\/([12])\/([a-z0-9-]+)$/;
 
-export async function startProxy(): Promise<{ stop(): Promise<void> }> {
+// passwords: name -> table -> password. A stand-in for the portal, which knows the
+// passwords it wrote; /handoff/<n>/<name> joins server-side and hands over the session.
+export async function startProxy(
+  opts: { passwords?: Record<string, Record<number, string>> } = {},
+): Promise<{ stop(): Promise<void> }> {
   const proxy = createProxyServer({ ws: true, xfwd: false });
   proxy.on("error", (err, _req, res) => {
     if (res instanceof http.ServerResponse && !res.headersSent) res.writeHead(502).end(String(err));
@@ -18,7 +24,19 @@ export async function startProxy(): Promise<{ stop(): Promise<void> }> {
     return m ? { n: Number(m[1]), socketPath: socketPath(Number(m[1])) } : null;
   };
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    const h = HANDOFF.exec(req.url ?? "");
+    if (h) {
+      const n = Number(h[1]);
+      const password = opts.passwords?.[h[2]]?.[n];
+      const joined = password ? await join(n, userId(h[2]), password).catch(() => undefined) : undefined;
+      if (!joined?.ok || !joined.cookie) return void res.writeHead(403).end();
+      res.writeHead(302, {
+        location: `/play/${n}/game`,
+        "set-cookie": `session=${joined.cookie}; Path=/play/${n}/; HttpOnly; SameSite=Strict`,
+      });
+      return void res.end();
+    }
     const t = target(req.url);
     if (!t) return void res.writeHead(404).end();
     // Foundry sets its cookies on Path=/, so two tables on one origin would overwrite each
