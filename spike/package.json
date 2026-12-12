@@ -1,0 +1,17 @@
+{
+  "name": "tabletop-foundry-spike",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway scripts that check the Foundry behaviour the tabletop portal relies on. Not product code.",
+  "scripts": {
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "classic-level": "^3.0.0",
+    "http-proxy-3": "^2.0.2",
+    "socket.io-client": "^4.8.4",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
