@@ -12,12 +12,14 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/yauzl": "^3.4.0",
     "socket.io": "^4.8.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
   "dependencies": {
     "classic-level": "^3.0.0",
-    "socket.io-client": "^4.8.4"
+    "socket.io-client": "^4.8.4",
+    "yauzl": "^3.4.0"
   }
 }

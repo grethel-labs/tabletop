@@ -155,10 +155,17 @@ these again before the new build is allowed.
 
 ## Egress
 
-- Run time: `foundryvtt.com` (license signing `/_api/license/sign/`, update check,
-  package auth), `ip.foundryvtt.com` (IP discovery; not used with `--noipdiscovery`).
-- Release download: `foundryvtt.com` (signed URL from `/_api/license/download/` with the
-  account), then `r2.foundryvtt.com` (the zip, URL valid 5 minutes).
-- Systems and modules from GitHub releases: `github.com`, then
-  `release-assets.githubusercontent.com`.
+- Run time: `api.foundryvtt.com` (license signing `/_api/license/sign/`, update check
+  `/_api/license/check/`, package auth; Foundry's code builds these on
+  `https://api.foundryvtt.com`), `ip.foundryvtt.com` (IP discovery; not used with
+  `--noipdiscovery`).
+- Release download by the portal: `foundryvtt.com` with the owner's account (sign-in at
+  `/auth/login/`, then `/releases/download?build=<build>&platform=node&response_type=json`
+  returns `{url}`), then `r2.foundryvtt.com` (the zip at that signed URL, valid about 5
+  minutes). Built against a fake site; not yet tried against the real one.
+- Foundry's own updater uses `api.foundryvtt.com` `/_api/license/download/` instead (it
+  needs a signed license, so it cannot do a first install). The portal does not use it.
+- Systems and modules from GitHub releases: `github.com` (module manifests also on
+  `raw.githubusercontent.com`), then `release-assets.githubusercontent.com` or
+  `objects.githubusercontent.com`.
 - Image build only: `nodejs.org`.
