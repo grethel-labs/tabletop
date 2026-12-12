@@ -1,0 +1,14 @@
+{
+  "name": "fake-foundry",
+  "private": true,
+  "description": "A fake Foundry VTT for the portal's tests. Not Foundry code.",
+  "type": "module",
+  "main": "main.js",
+  "release": {
+    "generation": 14,
+    "channel": "stable",
+    "suffix": "Stable",
+    "build": 371,
+    "node_version": 24
+  }
+}
