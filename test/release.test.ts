@@ -120,6 +120,15 @@ test("a download link that is not on r2.foundryvtt.com is refused", async () => 
   assert.ok(!site.requests.some((r) => r.url.startsWith("https://evil.example/")));
 });
 
+test("a download link with userinfo is refused without echoing it", async () => {
+  const { layout, site } = setup(makeZip(GOOD), { downloadUrlUserinfo: "linkuser:linksecret" });
+  const err = await refused(ensureRelease(CFG, layout, site.fetch), "download");
+  assertNoSecrets(err);
+  assert.ok(!/linkuser|linksecret/.test(`${err.message}\n${err.stack}`), err.message);
+  assert.ok(!site.requests.some((r) => r.url.startsWith("https://linkuser")));
+  assert.ok(!site.requests.some((r) => r.url.includes("r2.foundryvtt.com")));
+});
+
 test("a zip with ../x is refused and writes nothing", async () => {
   const { root, layout, site } = setup(makeZip([...GOOD, { name: "../x", data: "escaped" }]));
   await refused(ensureRelease(CFG, layout, site.fetch), "zip");

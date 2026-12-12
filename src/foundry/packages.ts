@@ -4,7 +4,7 @@ import { chmod, readdir, rename, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Config } from "../config.ts";
 import type { Layout } from "../layout.ts";
-import { DownloadError, download, follow, type FetchImpl } from "./download.ts";
+import { DownloadError, download, follow, hasUserinfo, safeMessage, type FetchImpl } from "./download.ts";
 import { ZipError, unpackZip } from "./zip.ts";
 
 // Foundry packages from GitHub releases, unpacked read-only into the shared folders that
@@ -43,8 +43,8 @@ export async function installDnd5e(layout: Layout, pin: Config["dnd5e"], fetchIm
 
 export async function installModule(layout: Layout, manifestUrl: string, fetchImpl: FetchImpl = fetch): Promise<{ id: string; version: string }> {
   const manifest = URL.parse(manifestUrl);
-  if (!manifest || manifest.protocol !== "https:" || !MANIFEST_HOSTS.includes(manifest.host)) {
-    throw new PackageError(`a module manifest must be an https URL on ${MANIFEST_HOSTS.join(" or ")}`);
+  if (!manifest || manifest.protocol !== "https:" || !MANIFEST_HOSTS.includes(manifest.host) || hasUserinfo(manifest)) {
+    throw new PackageError(`a module manifest must be an https URL on ${MANIFEST_HOSTS.join(" or ")}, without credentials`);
   }
   let data: { id?: unknown; version?: unknown; download?: unknown };
   try {
@@ -52,15 +52,15 @@ export async function installModule(layout: Layout, manifestUrl: string, fetchIm
     data = (await res.json()) as typeof data;
   } catch (err) {
     if (err instanceof DownloadError) throw new PackageError(`the module manifest could not be fetched: ${err.message}`);
-    throw new PackageError(`the module manifest could not be read: ${(err as Error).message}`);
+    throw new PackageError(`the module manifest could not be read: ${safeMessage(err)}`);
   }
   const id = data?.id;
   const version = typeof data?.version === "number" ? String(data.version) : data?.version;
   if (typeof id !== "string" || !PACKAGE_ID.test(id)) throw new PackageError("the module manifest's id is not a plain package name");
   if (typeof version !== "string" || version === "") throw new PackageError(`the manifest of module ${id} has no version`);
   const target = typeof data.download === "string" ? URL.parse(data.download) : null;
-  if (!target || target.protocol !== "https:" || target.host !== "github.com") {
-    throw new PackageError(`the download of module ${id} must be an https URL on github.com`);
+  if (!target || target.protocol !== "https:" || target.host !== "github.com" || hasUserinfo(target)) {
+    throw new PackageError(`the download of module ${id} must be an https URL on github.com, without credentials`);
   }
   const zip = resolve(downloads(layout), `module-${id}.zip`);
   await fetchFile(target.href, zip, fetchImpl, undefined, `module ${id}`);
@@ -79,7 +79,7 @@ async function fetchFile(url: string, file: string, fetchImpl: FetchImpl, maxByt
     return await download(url, file, fetchImpl, { redirectHosts: ASSET_HOSTS, maxBytes });
   } catch (err) {
     if (err instanceof DownloadError) throw new PackageError(`the ${what} download failed: ${err.message}`);
-    throw new PackageError(`could not reach GitHub for ${what}: ${(err as Error).message}`);
+    throw new PackageError(`could not reach GitHub for ${what}: ${safeMessage(err)}`);
   }
 }
 

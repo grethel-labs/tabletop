@@ -8,6 +8,7 @@ import { ensureLayout } from "../src/layout.ts";
 import { PackageError, dnd5eUrl, installDnd5e, installModule } from "../src/foundry/packages.ts";
 import { FakeSite } from "./fixtures/fake-foundry-site.ts";
 import { makeZip } from "./helpers/zip.ts";
+import { safeMessage } from "../src/foundry/download.ts";
 
 const TAG = "release-6.1.2";
 const DND5E_URL = "https://github.com/foundryvtt/dnd5e/releases/download/release-6.1.2/dnd5e-release-6.1.2.zip";
@@ -135,6 +136,43 @@ test("a module manifest on a host that is not allowed is refused before any requ
     await refused(installModule(layout, url, site.fetch), /manifest/);
   }
   assert.deepEqual(site.requests, []);
+});
+
+function assertNoUserinfo(err: unknown) {
+  const text = `${(err as Error).message}\n${(err as Error).stack}`;
+  assert.ok(!/someuser|ghp_secret/.test(text), (err as Error).message);
+}
+
+test("a module manifest URL with userinfo is refused before any request, without echoing it", async () => {
+  const { layout, site } = withModule();
+  const err = await installModule(layout, "https://someuser:ghp_secret@raw.githubusercontent.com/someone/my-mod/main/module.json", site.fetch)
+    .then(() => assert.fail("expected a refusal"), (e: unknown) => e);
+  assert.ok(err instanceof PackageError, String(err));
+  assertNoUserinfo(err);
+  assert.deepEqual(site.requests, []);
+});
+
+test("a module download URL with userinfo is refused before it is requested, without echoing it", async () => {
+  const { layout, site } = withModule({ download: "https://someuser:ghp_secret@github.com/someone/my-mod/releases/download/v1.0.0/module.zip" });
+  const err = await installModule(layout, MANIFEST_URL, site.fetch).then(() => assert.fail("expected a refusal"), (e: unknown) => e);
+  assert.ok(err instanceof PackageError, String(err));
+  assertNoUserinfo(err);
+  assert.deepEqual(site.requests.map((r) => r.url), [MANIFEST_URL]);
+});
+
+test("a redirect to a URL with userinfo is refused, without echoing it", async () => {
+  const { layout, site } = withModule();
+  site.assets.set(MODULE_URL, { redirect: "https://someuser:ghp_secret@objects.githubusercontent.com/x/module.zip" });
+  const err = await installModule(layout, MANIFEST_URL, site.fetch).then(() => assert.fail("expected a refusal"), (e: unknown) => e);
+  assert.ok(err instanceof PackageError, String(err));
+  assertNoUserinfo(err);
+  assert.ok(!site.requests.some((r) => r.url.includes("someuser")));
+  assert.deepEqual(readdirSync(layout.shared.modules), []);
+});
+
+test("safeMessage drops URLs from wrapped error messages", () => {
+  const err = new TypeError("Request cannot be constructed from a URL that includes credentials: https://someuser:ghp_secret@github.com/x?y=1");
+  assert.equal(safeMessage(err), "Request cannot be constructed from a URL that includes credentials: <url>");
 });
 
 test("a module download that is not on github.com is refused", async () => {

@@ -26,6 +26,7 @@ export interface FakeSiteOptions {
   password: string;
   releases?: Record<string, Buffer>; // "14.371" -> zip
   downloadUrlHost?: string; // to test a link that is not on r2.foundryvtt.com
+  downloadUrlUserinfo?: string; // "user:password", to test a link with credentials in it
   now?: () => number;
 }
 
@@ -44,14 +45,17 @@ export class FakeSite {
   }
 
   readonly fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    // Logged before the Request is built: Node refuses URLs with userinfo, and tests
+    // must see that such a URL was never even tried.
+    const headers = new Headers(input instanceof Request ? input.headers : init.headers);
+    this.requests.push({
+      method: (input instanceof Request ? input.method : init.method) ?? "GET",
+      url: input instanceof Request ? input.url : String(input),
+      cookie: headers.get("cookie"),
+      referer: headers.get("referer"),
+    });
     const request = new Request(input, init);
     const url = new URL(request.url);
-    this.requests.push({
-      method: request.method,
-      url: request.url,
-      cookie: request.headers.get("cookie"),
-      referer: request.headers.get("referer"),
-    });
     switch (url.host) {
       case "foundryvtt.com":
         return this.site(request, url);
@@ -106,7 +110,8 @@ export class FakeSite {
       }
       const verify = token();
       this.links.set(verify, { version, issued: this.now() });
-      const host = this.opts.downloadUrlHost ?? "r2.foundryvtt.com";
+      const userinfo = this.opts.downloadUrlUserinfo ? `${this.opts.downloadUrlUserinfo}@` : "";
+      const host = userinfo + (this.opts.downloadUrlHost ?? "r2.foundryvtt.com");
       return Response.json({
         url: `https://${host}/releases/${version}/FoundryVTT-Node-${version}.zip?verify=${verify}`,
       });

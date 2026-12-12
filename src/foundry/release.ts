@@ -4,7 +4,7 @@ import { rename, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Config } from "../config.ts";
 import type { Layout } from "../layout.ts";
-import { DownloadError, download, type FetchImpl } from "./download.ts";
+import { DownloadError, download, hasUserinfo, safeMessage, type FetchImpl } from "./download.ts";
 import { ZipError, unpackZip } from "./zip.ts";
 
 // The Foundry release: downloaded with the owner's foundryvtt.com account, checked, and
@@ -80,7 +80,7 @@ export async function ensureRelease(cfg: ReleaseSettings, layout: Layout, fetchI
     if (err instanceof ReleaseError) throw err;
     if (err instanceof DownloadError) throw new ReleaseError("download", `the Foundry ${version} download failed: ${err.message}`);
     // Network errors from fetch carry no request data; keep only their message.
-    throw new ReleaseError("download", `could not reach ${SITE_HOST} or ${ZIP_HOST}: ${(err as Error).message}`);
+    throw new ReleaseError("download", `could not reach ${SITE_HOST} or ${ZIP_HOST}: ${safeMessage(err)}`);
   }
   return installReleaseZip(zip, version, layout);
 }
@@ -156,6 +156,9 @@ class SiteSession {
       // handled below
     }
     if (!url) throw new ReleaseError("download", `${SITE_HOST} answered the Foundry ${version} download without a link`);
+    if (hasUserinfo(url)) {
+      throw new ReleaseError("download", `the Foundry ${version} download link has credentials in it, which is not allowed`);
+    }
     if (url.protocol !== "https:" || url.host !== ZIP_HOST) {
       throw new ReleaseError("download", `the Foundry ${version} download link is on ${url.host}, not ${ZIP_HOST}`);
     }
@@ -171,7 +174,7 @@ class SiteSession {
       if (res.status < 300 || res.status >= 400 || !location) return res;
       await res.body?.cancel();
       url = new URL(location, url);
-      if (url.protocol !== "https:" || url.host !== SITE_HOST) {
+      if (url.protocol !== "https:" || url.host !== SITE_HOST || hasUserinfo(url)) {
         throw new ReleaseError("signin", `${SITE_HOST} redirected the sign-in page to ${url.host}: upload the zip instead`);
       }
     }
