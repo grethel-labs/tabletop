@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Throwaway scripts that check the Foundry behaviour the tabletop portal relies on. Not product code.",
   "scripts": {
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

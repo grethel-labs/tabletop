@@ -61,3 +61,42 @@ the portal goes to `docs/spike-findings.md` in Task 6.
   Harmless, but the portal should not send people there.
 - The portal can do this without a person typing the key: post the key from the secret,
   then post the agreement once the emergency admin has accepted the EULA in the portal.
+
+## Task 2: a world from files
+
+- dnd5e `release-6.1.2` (`system.json`: compatibility minimum `14.367`, verified `14`),
+  `dnd5e-release-6.1.2.zip`, 109,027,068 bytes, sha256
+  `fd92fd8a4a74faf8ced20e0e419be056d8f73c96463a242c2db7ad1257ce8348` (matches GitHub's
+  asset digest). Unpacked once to `.local/shared/systems/dnd5e`, symlinked into each
+  table's `Data/systems/dnd5e`; Foundry serves its files through the link
+  (`/play/1/systems/dnd5e/system.json` 200).
+- A world folder symlinked into `Data/worlds/<id>` is found and launched with
+  `--world=<id>`. No copy needed.
+- Minimal `world.json` Foundry 14.371 accepts: `id`, `title`, `system`, `systemVersion`,
+  `coreVersion`, `compatibility`. Without `coreVersion` it logs "Metadata validation failed
+  ... coreVersion: may not be undefined", then "The requested World ... is not available
+  to auto-launch", and **still starts** without a world. The portal must check
+  `api/status` `active` after a start, not only that the socket answers.
+- On launch Foundry adds `lastPlayed` and `flags` to `world.json` and creates LevelDB
+  folders under `data/`: actors, cards, combats, effects, fog, folders, items, journal,
+  macros, messages, playlists, scenes, settings, tables, users (each with `CURRENT`,
+  `LOCK`, `LOG`, `MANIFEST-*`, `*.ldb`, `*.log`).
+- `api/status` with a world: `{"active":true,"version":"14.371","world":"spike-a",
+  "system":"dnd5e","systemVersion":"6.1.2","users":0,"uptime":538}`. `users` is the count
+  the portal needs for "table in use" (checked live in Task 5).
+- With a world loaded, SIGTERM did log "Shutting down" and "Shutdown success" once; the
+  shutdown is still `process.exit(0)` first (see Task 1). Checked properly in Task 3.
+- Test files run one at a time (`--test-concurrency=1`): two files starting table 1 at
+  once hit Foundry's data path lock.
+
+## Egress hosts seen so far
+
+- `foundryvtt.com` — license signing (`/_api/license/sign/`), update check
+  (`/_api/license/check/`), release download URL (`/_api/license/download/`), package
+  auth (`/_api/packages/auth`).
+- `r2.foundryvtt.com` — the release zip (signed, 5-minute URL).
+- `ip.foundryvtt.com` — Foundry's public IP discovery (there is a `noIPDiscovery` option;
+  to try in the portal).
+- `github.com` then `release-assets.githubusercontent.com` — dnd5e and other packages
+  installed from GitHub release manifests.
+- `nodejs.org` — only for building the image (Node 24), not at run time.
