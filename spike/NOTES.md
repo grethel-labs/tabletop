@@ -32,7 +32,7 @@ the portal goes to `docs/spike-findings.md` in Task 6.
 - On SIGTERM Foundry calls `process.exit(0)` (also for SIGINT and SIGHUP) and runs its
   shutdown in the `exit` handler. The shutdown log lines and the socket removal are
   usually lost that way: the socket stays behind. `stop()` removes it. Whether a world is
-  written cleanly on SIGTERM is checked in Task 3; the `QuitView` route is a candidate for
+  written cleanly on SIGTERM is checked in Task 5; the `QuitView` route is a candidate for
   a graceful stop.
 - A second process on the same data path fails with "Foundry VTT cannot start in this
   directory which is already locked by another process". After a SIGTERM exit the lock is
@@ -85,7 +85,9 @@ the portal goes to `docs/spike-findings.md` in Task 6.
   "system":"dnd5e","systemVersion":"6.1.2","users":0,"uptime":538}`. `users` is the count
   the portal needs for "table in use" (checked live in Task 5).
 - With a world loaded, SIGTERM did log "Shutting down" and "Shutdown success" once; the
-  shutdown is still `process.exit(0)` first (see Task 1). Checked properly in Task 3.
+  shutdown is still `process.exit(0)` first (see Task 1). After that exit the world's
+  LevelDB opens cleanly (Task 3 writes users right after a stop). Whether writes made
+  during play survive a SIGTERM is checked in Task 5, where a live client writes.
 - Test files run one at a time (`--test-concurrency=1`): two files starting table 1 at
   once hit Foundry's data path lock.
 
@@ -100,3 +102,32 @@ the portal goes to `docs/spike-findings.md` in Task 6.
 - `github.com` then `release-assets.githubusercontent.com` — dnd5e and other packages
   installed from GitHub release manifests.
 - `nodejs.org` — only for building the image (Node 24), not at run time.
+
+## Task 3: users written into a stopped world
+
+- No probe user was needed: on first launch Foundry creates a user `Gamemaster` (role 4)
+  itself, and the code shows the scheme. Key `!users!<16-char id>`, value JSON with
+  `_id`, `name`, `role`, `password`, `passwordSalt`, `avatar`, `character`, `color`,
+  `pronouns`, `hotbar`, `permissions`, `flags`, `_stats`.
+- Password: `pbkdf2(password, salt, 1000, 64, "sha512")` as hex (128 chars); `salt` is a
+  64-character hex string stored as `passwordSalt` and used as text. Written by the spike
+  with Node's `crypto`, accepted by Foundry.
+- Ids must be 16 alphanumeric characters; the spike derives a stable id from the name
+  (`userId(name)`), so the portal can do the same from the directory `uid`.
+- Role 0 blocks: Foundry's `canJoin` refuses before it looks at the password ("banned").
+  A member rewritten to role 0 while the world was stopped could not join with the
+  password they had used before.
+- Join: `POST /play/<n>/join`, form or JSON body `action=join&userId=<id>&password=<pw>`.
+  Success: `200 {"request":"join","status":"success","message":"JOIN.LoginSuccess",
+  "redirect":"/play/1/game"}`. A wrong password is refused.
+- Foundry refuses every POST with `400 {"error":"The request could not be processed."}`
+  unless `Sec-Fetch-Site: same-origin` or `Origin` equals `<protocol>://<host>` of the
+  request. The server-side join sends `Origin: http://localhost` with `Host: localhost`.
+  The proxy must keep the browser's Host and Origin consistent (Task 4).
+- A join sets `session` twice (a fresh session, then the rotated id); the last one is the
+  valid one. Cookies: `session` (Max-Age 1 day, `Path=/`, HttpOnly, SameSite=Strict,
+  `Secure` only with TLS or `proxySSL`) and `device-<userId>` (30 days, HMAC over the
+  user's password hash). `GET /play/1/game` with that session answers 200; without it,
+  a redirect to `/play/1/join`.
+- Failed logins are limited: 10 failures within 5 minutes per user and device, then
+  `429` with `Retry-After`.
