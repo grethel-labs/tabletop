@@ -1,7 +1,9 @@
 // Spike check 5: count connected players, and create or block users while the world runs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startTable } from "../lib/foundry.ts";
+import { rmSync } from "node:fs";
+import { resolve } from "node:path";
+import { startTable, worldsDir } from "../lib/foundry.ts";
 import { installSystem, createWorld, linkWorld, unlinkWorld } from "../lib/world.ts";
 import { writeUsers, readUsers, join, userId } from "../lib/users.ts";
 import { connectedUsers, connectAs, createUserLive, setRoleLive } from "../lib/live.ts";
@@ -17,13 +19,15 @@ async function until(what: string, check: () => Promise<boolean>, ms: number): P
 
 test("players are counted live, and users are created and blocked without a restart", { timeout: 120_000 }, async (t) => {
   await installSystem("release-6.1.2");
-  const world = await createWorld("spike-a", "Spike A");
+  // A fresh world each run: users created live persist, so a reused world would already hold dave.
+  rmSync(resolve(worldsDir, "spike-live"), { recursive: true, force: true });
+  const world = await createWorld("spike-live", "Spike Live");
   await writeUsers(world, [
     { id: userId("alice"), name: "alice", role: 4, password: "pw-a" },
     { id: userId("bob"), name: "bob", role: 1, password: "pw-b" },
   ]);
-  await linkWorld(1, "spike-a");
-  const table = await startTable(1, { world: "spike-a" });
+  await linkWorld(1, "spike-live");
+  const table = await startTable(1, { world: "spike-live" });
   try {
     assert.equal(await connectedUsers(1), 0);
 
@@ -48,7 +52,7 @@ test("players are counted live, and users are created and blocked without a rest
     }
   } finally {
     await table.stop();
-    await unlinkWorld(1, "spike-a");
+    await unlinkWorld(1, "spike-live");
   }
 
   // What the live session wrote survives Foundry's SIGTERM stop.
