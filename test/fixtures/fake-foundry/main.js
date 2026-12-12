@@ -17,6 +17,8 @@ import { attachSockets } from "./sockets.js";
 import { launchWorld } from "./world.js";
 
 const IP_DISCOVERY_MS = 1500;
+// Foundry falls back to a built-in salt when options.json has no passwordSalt; this stands in for it.
+const DEFAULT_SALT = "fake-foundry-default-salt";
 
 const README = {
   systems: "This directory contains systems which define game frameworks for use in Foundry VTT. Each system has its own uniquely named subdirectory containing a system.json manifest file.",
@@ -73,8 +75,12 @@ async function main() {
   }
   if (!options.unixSocket) return fatal("The fake Foundry listens only on a Unix socket: set unixSocket in Config/options.json.");
 
+  // Foundry reads the administrator password hash once, at start; without one setup is open.
+  const adminFile = resolve(paths.config, "admin.txt");
+  const admin = { hash: existsSync(adminFile) ? readFileSync(adminFile, "utf8") : null, salt: options.passwordSalt || DEFAULT_SALT };
+
   const prefix = String(options.routePrefix ?? "").replace(/^\/+|\/+$/g, "");
-  const game = { root, version, paths, options, license, base: prefix ? `/${prefix}` : "", world: null, sessions: new Sessions(options) };
+  const game = { root, version, paths, options, license, admin, base: prefix ? `/${prefix}` : "", world: null, sessions: new Sessions(options) };
   if (!license.needsSignature && typeof args.world === "string") game.world = await launchWorld(paths.data, args.world, version);
 
   const server = http.createServer(handler(game));

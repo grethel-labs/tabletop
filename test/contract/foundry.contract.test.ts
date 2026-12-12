@@ -60,11 +60,11 @@ interface Run {
 
 const socketOf = (dataPath: string): string => resolve(dataPath, "foundry.sock");
 
-function writeOptions(dataPath: string): void {
+function writeOptions(dataPath: string, extra: Record<string, unknown> = {}): void {
   mkdirSync(resolve(dataPath, "Config"), { recursive: true });
   writeFileSync(
     resolve(dataPath, "Config/options.json"),
-    JSON.stringify({ unixSocket: socketOf(dataPath), routePrefix: PREFIX, upnp: false, updateChannel: "stable" }, null, 2),
+    JSON.stringify({ unixSocket: socketOf(dataPath), routePrefix: PREFIX, upnp: false, updateChannel: "stable", ...extra }, null, 2),
   );
 }
 
@@ -80,9 +80,9 @@ function spawnFoundry(dataPath: string, world?: string, extra: string[] = []): O
   return { child, socket: socketOf(dataPath), exited, log: () => output };
 }
 
-async function startTable(opts: { world?: string; dataPath?: string; args?: string[] } = {}): Promise<Run> {
+async function startTable(opts: { world?: string; dataPath?: string; args?: string[]; options?: Record<string, unknown> } = {}): Promise<Run> {
   const dataPath = opts.dataPath ?? TABLE;
-  writeOptions(dataPath);
+  writeOptions(dataPath, opts.options);
   rmSync(socketOf(dataPath), { force: true });
   const run = spawnFoundry(dataPath, opts.world, opts.args);
   const deadline = Date.now() + 60_000;
@@ -402,6 +402,43 @@ test("a table answers under /play/1 on its Unix socket only", { timeout: 120_000
     }
   } finally {
     await table.stop();
+  }
+});
+
+// Without an administrator password every request counts as admin. Foundry reads Config/admin.txt
+// at start: pbkdf2(password, passwordSalt from options.json, 1000, 64, sha512) as hex.
+test("an administrator password in Config/admin.txt closes setup until it is given", { timeout: 120_000 }, async () => {
+  const admin = resolve(TABLE, "Config/admin.txt");
+  const kept = existsSync(admin) ? readFileSync(admin, "utf8") : undefined;
+  const salt = randomBytes(32).toString("hex");
+  const password = randomBytes(16).toString("hex");
+  writeFileSync(admin, hash(password, salt));
+  const table = await startTable({ options: { passwordSalt: salt } });
+  try {
+    assert.equal((await request(table.socket, `/${PREFIX}/setup`)).headers.location, `/${PREFIX}/auth`);
+    assert.equal((await request(table.socket, `/${PREFIX}/auth`)).status, 200);
+
+    const wrong = await post(table.socket, `/${PREFIX}/auth`, { adminPassword: "wrong" });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.headers.location, undefined);
+    const tried = await post(table.socket, `/${PREFIX}/setup`, { action: "adminPassword", adminPassword: "wrong" });
+    assert.equal(tried.status, 401);
+    assert.match(JSON.parse(tried.body).error, /administrator permission/);
+    assert.equal((await post(table.socket, `/${PREFIX}/auth`, { adminPassword: password }, {})).status, 400, "a POST without Origin was taken");
+
+    const right = await post(table.socket, `/${PREFIX}/auth`, { adminPassword: password });
+    assert.equal(right.status, 302);
+    assert.equal(right.headers.location, `/${PREFIX}/setup`);
+    const session = ([] as string[]).concat(right.headers["set-cookie"] ?? []).map((c) => /^session=([^;]+)/.exec(c)?.[1]).filter(Boolean).at(-1);
+    assert.ok(session, "no session cookie after the admin sign-in");
+    assert.equal((await request(table.socket, `/${PREFIX}/setup`, { headers: { cookie: `session=${session}` } })).status, 200);
+    const checked = await post(table.socket, `/${PREFIX}/setup`, { action: "adminPassword", adminPassword: password });
+    assert.equal(checked.status, 200);
+    assert.deepEqual(JSON.parse(checked.body), { result: true });
+  } finally {
+    await table.stop();
+    if (kept === undefined) rmSync(admin, { force: true });
+    else writeFileSync(admin, kept);
   }
 });
 

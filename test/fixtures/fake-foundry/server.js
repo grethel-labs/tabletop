@@ -1,7 +1,7 @@
 // The HTTP side of a table, in the order Foundry's Express app runs it: trailing-slash redirect,
 // the route prefix, the entry page, blocked files, static files from Data, the session, the
 // same-origin check for POSTs, then the views the portal uses.
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 import { testPassword } from "./auth.js";
 import { escape, hostOf, json, page, protocolOf, readBody, redirect, send } from "./http.js";
@@ -65,7 +65,9 @@ async function route(game, req, res) {
     case "GET /license": return licensePage(game, req, res);
     case "POST /license": return licensePost(game, req, res);
     case "GET /setup": return setupPage(game, req, res);
+    case "POST /setup": return setupPost(game, req, res);
     case "GET /auth": return authPage(game, req, res);
+    case "POST /auth": return authPost(game, req, res);
     case "GET /license.html": return licenseHtml(game, res);
   }
   return notFound(req, res, path);
@@ -208,21 +210,43 @@ function gamePage(game, req, res) {
   send(res, 200, page(game.world.title, `<div id="game" data-user="${req.user}"></div>`));
 }
 
-// Setup is open without an administrator password (Config/admin.txt); with one, a session that is not
-// admin is sent to /auth. The fake does not sign admins in.
+// Setup is open without an administrator password (Config/admin.txt, read at start); with one, a
+// session that is not admin is sent to /auth.
 function setupPage(game, req, res) {
   if (wrongDestination(req)) return send(res, 403, "This route does not accept this type of request");
   if (game.license.needsSignature) return redirect(res, `${game.base}/license`);
   if (game.world) return redirect(res, `${game.base}/${req.user ? "game" : "join"}`);
-  if (!req.session.admin && existsSync(resolve(game.paths.config, "admin.txt"))) return redirect(res, `${game.base}/auth`);
+  if (!game.sessions.authenticateAdmin(req, res, game.admin)) return redirect(res, `${game.base}/auth`);
   send(res, 200, page("Foundry Virtual Tabletop", "<h1>Setup</h1>"));
 }
 
-function authPage(game, req, res) {
+// Setup actions need the administrator password in the body (or an admin session). Of the actions the
+// fake knows only "adminPassword", which checks a password.
+function setupPost(game, req, res) {
+  if (game.license.needsSignature) return json(res, 400, { error: "The software license must be signed before this request can be processed." });
+  if (game.world) return json(res, 400, { error: "This request cannot be processed while a World is active." });
+  if (!game.sessions.authenticateAdmin(req, res, game.admin, { strict: true })) {
+    return json(res, 401, { error: "You lack server administrator permission to submit this request." });
+  }
+  if (req.body.action !== "adminPassword") return json(res, 200, { error: `Unsupported setup configuration action ${req.body.action} provided` });
+  let result = false;
+  try {
+    result = !!game.admin.hash && testPassword(req.body.adminPassword, game.admin.hash, game.admin.salt);
+  } catch {}
+  json(res, 200, { result });
+}
+
+function authPage(game, req, res, status = 200) {
   if (wrongDestination(req)) return send(res, 403, "This route does not accept this type of request");
   if (game.license.needsSignature) return redirect(res, `${game.base}/license`);
   if (game.world) return redirect(res, `${game.base}/join`);
-  send(res, 200, page("Foundry Virtual Tabletop", `<form method="post"><input name="adminPassword" type="password"></form>`));
+  send(res, status, page("Foundry Virtual Tabletop", `<form method="post"><input name="adminPassword" type="password"></form>`));
+}
+
+// The admin sign-in form: to setup on success, else the form again with 401.
+function authPost(game, req, res) {
+  if (!game.world && game.sessions.authenticateAdmin(req, res, game.admin, { strict: true })) return redirect(res, `${game.base}/setup`);
+  authPage(game, req, res, res.statusCode);
 }
 
 function licenseView(game, res, step) {

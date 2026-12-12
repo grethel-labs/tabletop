@@ -18,7 +18,8 @@ these again before the new build is allowed.
   `options.json` is ignored (tried: no effect).
 - `<table dir>/Config/options.json`:
   `{"unixSocket": "<table dir>/foundry.sock", "routePrefix": "play/<n>", "upnp": false,
-  "updateChannel": "stable"}`. The portal also sets an admin password (see Setup).
+  "updateChannel": "stable", "passwordSalt": "<64 hex>"}`. The portal also sets an admin
+  password (see Setup).
   `unixSocket` must be in this file; the command line flag is ignored.
 - Foundry then listens on the socket only, mode `srwxr-xr-x`, and opens no TCP port.
 - Ready: `GET /play/<n>/api/status` over the socket answers. A world is loaded only if
@@ -142,9 +143,12 @@ these again before the new build is allowed.
 ## Setup
 
 - Set an administrator password from a generated secret, so "Return to Setup" is not
-  open. Players never see it. Not tried in the spike: Foundry's code hashes it with
-  `passwordSalt` and writes `Config/admin.txt` (`setAdministratorPassword`); plan 2 tests
-  how to set it before the first start.
+  open. Players never see it. Foundry reads `Config/admin.txt` once at start: the hex of
+  `pbkdf2(password, passwordSalt, 1000, 64, "sha512")`, with `passwordSalt` from
+  `options.json`. Written before the start, it closes setup (tried, `docs/tried.md`):
+  `GET /setup` sends to `/auth`; `POST /auth {adminPassword}` answers 401 for a wrong
+  password and `302 /setup` with an admin `session` for the right one; `POST /setup`
+  without the right `adminPassword` in the body answers 401.
 - Without an admin password every request counts as admin (`authenticateAdmin` returns
   success when none is set), so this is required, not optional.
 - Open question for plan 2: `externalAdminAuth` (off by default) takes the admin identity

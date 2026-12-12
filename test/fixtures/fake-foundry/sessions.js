@@ -1,8 +1,9 @@
 // Client sessions in memory, as Foundry keeps them: a "session" cookie for every visitor, rotated on
 // a successful join; and failed joins limited per user and device.
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { randomString } from "./auth.js";
+import { randomString, testPassword } from "./auth.js";
 import { clearCookie, ipOf, parseCookies, setCookie } from "./http.js";
+import { log } from "./log.js";
 
 const DAY = 86_400_000;
 const DEVICE_LIFE = 2_592_000_000;
@@ -58,6 +59,32 @@ export class Sessions {
     this.sessions.set(session.id, session);
     this.assign(res, session);
     return (req.session = session);
+  }
+
+  // Foundry's authenticateAdmin: an admin session passes, and so does every request while there is no
+  // administrator password. With strict, the body's adminPassword is checked against admin.txt's hash
+  // and options.passwordSalt: success rotates the session and makes it admin, failure answers 401.
+  // The fake does not limit failed admin attempts.
+  authenticateAdmin(req, res, admin, { strict = false } = {}) {
+    let session = this.getOrCreate(req, res);
+    if (session.admin || !admin.hash) return true;
+    let ok = false;
+    if (strict) {
+      try {
+        ok = testPassword(req.body?.adminPassword ?? "", admin.hash, admin.salt);
+      } catch {
+        ok = false;
+      }
+      if (ok) {
+        session = this.rotate(req, res);
+        log("info", `Administrator authentication successful for session ${session.id.slice(0, 8)}`);
+      } else {
+        res.statusCode = 401;
+        log("warn", "Administrator authentication failed: invalid credentials");
+      }
+    }
+    session.admin = ok;
+    return ok;
   }
 
   // Ends every session in which the user is signed in to the world.
