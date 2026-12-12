@@ -31,8 +31,8 @@ the portal goes to `docs/spike-findings.md` in Task 6.
 - `--port` and `--noupnp` are accepted. With `unixSocket` set, `port` is not needed.
 - On SIGTERM Foundry calls `process.exit(0)` (also for SIGINT and SIGHUP) and runs its
   shutdown in the `exit` handler. The shutdown log lines and the socket removal are
-  usually lost that way: the socket stays behind. `stop()` removes it. Whether a world is
-  written cleanly on SIGTERM is checked in Task 5; the `QuitView` route is a candidate for
+  usually lost that way: the socket stays behind. `stop()` removes it. Live changes survive
+  SIGTERM (Task 5); the `QuitView` route is a candidate for
   a graceful stop.
 - A second process on the same data path fails with "Foundry VTT cannot start in this
   directory which is already locked by another process". After a SIGTERM exit the lock is
@@ -86,8 +86,9 @@ the portal goes to `docs/spike-findings.md` in Task 6.
   the portal needs for "table in use" (checked live in Task 5).
 - With a world loaded, SIGTERM did log "Shutting down" and "Shutdown success" once; the
   shutdown is still `process.exit(0)` first (see Task 1). After that exit the world's
-  LevelDB opens cleanly (Task 3 writes users right after a stop). Whether writes made
-  during play survive a SIGTERM is checked in Task 5, where a live client writes.
+  LevelDB opens cleanly (Task 3 writes users right after a stop), and changes made
+  during play survive the SIGTERM stop (Task 5: a user created and blocked live was in
+  the database afterwards).
 - Test files run one at a time (`--test-concurrency=1`): two files starting table 1 at
   once hit Foundry's data path lock.
 
@@ -157,3 +158,28 @@ the portal goes to `docs/spike-findings.md` in Task 6.
   `adminPassword` (from a generated secret) and block `/play/<n>/setup` and `/auth` at the
   proxy for players.
 - Both tables ran at the same time on one license only for these local tests.
+
+## Task 5: live count and live users
+
+- `api/status` `users` counts connected sockets. A Socket.IO client signed in as a player
+  raised it to 1 at once (first poll, under 250 ms); closing it brought it back to 0 at
+  once. No delay to wait for.
+- A Socket.IO client can reach a table over its Unix socket with an `http.Agent` whose
+  `createConnection` opens the socket; the session goes in the `cookie` header and an
+  `Origin: http://localhost` header is needed, as for POSTs.
+- Document changes go over the socket as `emit("modifyDocument", {type, action,
+  operation}, ack)`, the same call the Foundry client makes (`client/data/
+  client-backend.mjs`, `#buildRequest`). The server takes the acting user from the
+  socket's session; only a Gamemaster may create users.
+  - Create: `{type: "User", action: "create", operation: {data: [{_id, name, role,
+    password}], keepId: true, modifiedTime, render: true}}`. The password goes in plain
+    text and Foundry hashes it (pbkdf2 as in Task 3). The ack's `result[0]._id` is the id.
+  - Update: `{type: "User", action: "update", operation: {updates: [{_id, role: 0}],
+    diff: true, modifiedTime, render: true}}`.
+- A user created live could join at once with the password; after the live role change to
+  0 the same password was refused. No restart.
+- After stopping the table with SIGTERM, the live-created user was in the world's users
+  database with role 0: live writes reach disk before Foundry exits.
+- So the portal can add a member to a running campaign or block one without a restart,
+  if it holds a Gamemaster session on that table. For a stopped campaign it writes the
+  database directly (Task 3).

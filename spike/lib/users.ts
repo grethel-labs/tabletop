@@ -48,6 +48,18 @@ export async function writeUsers(worldDir: string, users: SpikeUser[]): Promise<
   }
 }
 
+// The stored user documents of a stopped world, as Foundry wrote them.
+export async function readUsers(worldDir: string): Promise<Record<string, any>[]> {
+  const db = new ClassicLevel<string, string>(resolve(worldDir, "data/users"), { valueEncoding: "utf8" });
+  try {
+    const users: Record<string, any>[] = [];
+    for await (const value of db.values()) users.push(JSON.parse(value));
+    return users;
+  } finally {
+    await db.close();
+  }
+}
+
 export async function join(n: number, id: string, password: string): Promise<{ ok: boolean; cookie?: string; status: number }> {
   const body = new URLSearchParams({ action: "join", userId: id, password }).toString();
   const res = await request({ socket: socketPath(n) }, `/play/${n}/join`, {
