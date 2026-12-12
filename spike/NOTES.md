@@ -131,3 +131,29 @@ the portal goes to `docs/spike-findings.md` in Task 6.
   a redirect to `/play/1/join`.
 - Failed logins are limited: 10 failures within 5 minutes per user and device, then
   `429` with `Retry-After`.
+
+## Task 4: one origin, two tables
+
+- Through a plain proxy (cookies untouched), joining table 2 overwrote table 1's
+  `session` cookie (`Path=/`), and `/play/1/game` redirected to `/play/1/join`. Rewriting
+  every `Set-Cookie` path to `/play/<n>/` (`http-proxy-3` `cookiePathRewrite`) fixed it:
+  one cookie jar kept a session on both tables.
+- The proxy reaches each table over its Unix socket (`target: { socketPath }`), for HTTP
+  and the WebSocket upgrade. Host and Origin pass through unchanged, so Foundry's
+  same-origin checks see `http://127.0.0.1:8080` on both sides. Behind TLS the proxy must
+  forward `X-Forwarded-Proto: https` (Foundry trusts it in socket mode) or Foundry will
+  compute an `http://` origin and refuse POSTs and sockets; to verify in the portal.
+- Socket.IO: path `/play/<n>/socket.io`, WebSocket only, session from the `cookie` header,
+  same Origin check as POSTs. Server `pingInterval` 20 s, `pingTimeout` 600 s. A socket
+  through the proxy stayed connected 75 s idle (proxy without idle timeout).
+- Real browser (Chromium in the Claude app, tunnel to the LXC): joined table 1 and table 2
+  as `alice` in two tabs; after about 2 minutes both were still connected and reloading
+  either game page kept the user signed in. `api/status` showed `users: 1` on each.
+- The join page lists every user of the world, also blocked ones, to anyone who can reach
+  it. The portal should not let people reach `/join`; it joins server-side and sends them
+  straight to `/game`.
+- The join page offers "Return to Setup" with the administrator password. With no admin
+  password set, setup is open to anyone who reaches the table. The portal must set
+  `adminPassword` (from a generated secret) and block `/play/<n>/setup` and `/auth` at the
+  proxy for players.
+- Both tables ran at the same time on one license only for these local tests.
