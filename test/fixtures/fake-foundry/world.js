@@ -86,13 +86,13 @@ export class World {
     this.users.set(doc._id, doc);
   }
 
-  // A new user document as Foundry stores it, with the plain password hashed.
-  newUser({ _id, name, role = ROLES.PLAYER, password = "" }, by = null) {
+  // A new user document as Foundry stores it, with the plain password hashed. Flags are kept as given.
+  newUser({ _id, name, role = ROLES.PLAYER, password = "", flags = {} }, by = null) {
     const { hash, salt } = createPassword(String(password));
     const now = Date.now();
     return {
       _id, name, role, password: hash, passwordSalt: salt,
-      avatar: null, character: null, color: "#4b7bec", pronouns: "", hotbar: {}, permissions: {}, flags: {},
+      avatar: null, character: null, color: "#4b7bec", pronouns: "", hotbar: {}, permissions: {}, flags,
       _stats: { coreVersion: this.version, systemId: this.system.id, systemVersion: this.system.version, createdTime: now,
         modifiedTime: now, lastModifiedBy: by, compendiumSource: null, duplicateSource: null, exportSource: null },
     };

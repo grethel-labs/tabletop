@@ -1,6 +1,6 @@
 // Socket.IO on /<prefix>/socket.io, WebSocket only, signed in by the "session" cookie. Signed-in
-// sockets make their user active (api/status "users"); a Gamemaster's socket may create and
-// update User documents with modifyDocument.
+// sockets make their user active (api/status "users"); a signed-in socket may get User documents,
+// and a Gamemaster's may create and update them, with modifyDocument.
 import { Server } from "socket.io";
 import { createPassword } from "./auth.js";
 import { hostOf, hostnameOf, parseCookies, protocolOf } from "./http.js";
@@ -96,10 +96,11 @@ async function modifyDocument(game, socket, socketsOf, request, ack) {
   const response = { type, action, operation, userId: user?._id, sideEffect: false };
   try {
     if (type !== "User") throw new Error(`The fake Foundry has no "${type}" documents; it handles only User`);
-    if (action === "create") response.result = await createUsers(game.world, user, operation);
+    if (action === "get") response.result = getUsers(game.world, operation);
+    else if (action === "create") response.result = await createUsers(game.world, user, operation);
     else if (action === "update") response.result = await updateUsers(game, user, operation, socket, socketsOf);
     else throw new Error(`The fake Foundry does not ${action} Users`);
-    response.broadcast = operation.broadcast ?? true;
+    response.broadcast = action === "get" ? false : operation.broadcast ?? true;
   } catch (e) {
     log("error", e.message);
     response.error = { class: "ServerError", message: e.message, stack: e.stack };
@@ -118,6 +119,14 @@ const visible = (doc) => {
   const { password, passwordSalt, ...rest } = doc;
   return rest;
 };
+
+// As Foundry 14.371 answers a get: whole documents whose fields equal the query's, with password and
+// passwordSalt as empty strings.
+function getUsers(world, { query = {} }) {
+  return [...world.users.values()]
+    .filter((u) => Object.entries(query).every(([k, v]) => u[k] === v))
+    .map((u) => ({ ...u, password: "", passwordSalt: "" }));
+}
 
 async function createUsers(world, by, { data = [], keepId = false }) {
   const names = new Set([...world.users.values()].map((u) => u.name));
