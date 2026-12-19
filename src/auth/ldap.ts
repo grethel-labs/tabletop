@@ -209,16 +209,15 @@ export async function ldapIsMember(cfg: LdapConfig, group: string, uid: string):
 
 // Direct members of the group that are people under userBase, reserved uids left out. Fails
 // closed (LdapUnavailable) when the directory cannot show who is in the group: a missing group,
-// a read error on a member, or a group with people-looking members of which none can be read
-// (the reader lost access, or all of them were deleted). An empty list is only ever the truth.
+// a read error on a member, or a group with member values of which none resolves to a person
+// (the reader lost access, all were deleted, or none lies under userBase). An empty list is only ever the truth.
 export async function ldapMembers(cfg: LdapConfig, group: string): Promise<Person[]> {
   return asService(cfg, async (c) => {
     const entry = await readGroup(c, cfg, group);
     if (!entry) throw new LdapUnavailable("the group was not found");
     const raw = entry.member;
-    const dns = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw])
-      .map(String)
-      .filter((dn) => isUnder(dn, cfg.userBase));
+    const values = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map(String);
+    const dns = values.filter((dn) => isUnder(dn, cfg.userBase));
     const read = await Promise.all(
       dns.map(async (dn) => {
         try {
@@ -232,7 +231,7 @@ export async function ldapMembers(cfg: LdapConfig, group: string): Promise<Perso
       }),
     );
     const entries = read.filter((e): e is Entry => e !== undefined && first(e.uid) !== undefined);
-    if (dns.length > 0 && entries.length === 0) throw new LdapUnavailable("no member of the group could be read");
+    if (values.length > 0 && entries.length === 0) throw new LdapUnavailable("no member of the group could be read");
     const byUid = new Map<string, Person>();
     for (const e of entries) {
       const p = personOf(e);

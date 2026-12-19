@@ -113,3 +113,9 @@ objectClass: groupOfNames
 cn: withsys
 member: uid=alice,cn=users,cn=accounts,dc=example,dc=test
 member: uid=tabletop-reader,cn=sysaccounts,cn=etc,dc=example,dc=test
+
+dn: cn=outside,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: outside
+member: uid=tabletop-reader,cn=sysaccounts,cn=etc,dc=example,dc=test
+member: cn=other,cn=groups,cn=accounts,dc=example,dc=test

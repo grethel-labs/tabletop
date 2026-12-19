@@ -163,6 +163,10 @@ describe("LDAP", { skip }, () => {
     assert.deepEqual((await ldapMembers(odd, "withsys")).map((p) => p.uid), ["alice"]);
   });
 
+  test("a group whose members are all outside userBase throws, it does not read as empty", async () => {
+    await assert.rejects(ldapMembers(cfg, "outside"), LdapUnavailable);
+  });
+
   test("the reserved check also covers the entry found, not only the typed uid", async () => {
     assert.equal(await ldapSignIn(cfg, "tabletop", "admin ", "admin-ldap-test-password"), null);
     assert.equal(await ldapIsMember(cfg, "tabletop", "admin "), false);
