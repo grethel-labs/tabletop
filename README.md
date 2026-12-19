@@ -42,6 +42,7 @@ with a stand-in portal (`scripts/stub-portal`). Nothing has run on a fleet yet.
 | [`integration/opstend/`](integration/opstend/) | the OpsTend adapter, one service `portal` with `uses: directory` |
 | [`bin/service`](bin/service) | the host installer for Debian 13 under systemd ([install-host.md](docs/install-host.md)) |
 | [`scripts/`](scripts/) | the host bundle, the LXC template and VM image builds, and the CI trials of each |
+| [`docs/delivery-tried.md`](docs/delivery-tried.md) | what of the delivery was tried live on Proxmox, and what was not |
 | [`.github/workflows/`](.github/workflows/) | checks on every pull request, releases by label ([releasing.md](docs/releasing.md)) |
 
 ## Run it

@@ -70,6 +70,7 @@ pct exec <id> -- rm /root/tabletop.env
 The template has an empty machine id and no SSH host keys; each container gets its own.
 `nesting=1` is what Proxmox asks for with Debian 13's systemd 257; without it the
 container runs, but systemd reports itself degraded.
+How the template was tried on Proxmox: [delivery-tried.md](delivery-tried.md).
 
 ## From the VM image
 
