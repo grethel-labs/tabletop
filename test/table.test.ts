@@ -378,3 +378,163 @@ test("a module taken out of shared/modules goes from the table; an old link is r
   assert.ok(!isLink(resolve(data, "systems/dnd5e")) && ownerWritable(resolve(data, "systems/dnd5e/system.json")));
   assert.ok(existsSync(resolve(layout.shared.systems, "dnd5e/system.json")), "the link's target was removed");
 });
+
+// A stand-in for Foundry's main.js: it listens on the socket from options.json and then behaves as
+// told. "silent" never answers; "hang" answers until <table dir>/hang exists; "stubborn" ignores
+// SIGTERM and holds Foundry's lock folder.
+function stubRelease(root: string, mode: "silent" | "hang" | "stubborn"): { dir: string; build: string } {
+  const dir = resolve(root, `release-${mode}`);
+  mkdirSync(dir);
+  writeFileSync(resolve(dir, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(resolve(dir, "main.js"), `import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+const mode = ${JSON.stringify(mode)};
+const data = process.argv.find((a) => a.startsWith("--dataPath=")).slice("--dataPath=".length);
+const options = JSON.parse(fs.readFileSync(path.join(data, "Config/options.json"), "utf8"));
+if (mode === "stubborn") {
+  fs.mkdirSync(path.join(data, "Config/options.json.lock"), { recursive: true });
+  process.on("SIGTERM", () => console.log("stub ignores SIGTERM"));
+}
+const server = http.createServer((req, res) => {
+  if (mode === "silent" || (mode === "hang" && fs.existsSync(path.join(data, "hang")))) return;
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ active: false, version: "14.371" }));
+});
+server.listen(options.unixSocket, () => console.log("stub " + mode + " listening, pid " + process.pid));
+`);
+  return { dir, build: "14.371" };
+}
+
+const FAST = { readyMs: 1_500, stopMs: 1_000, statusMs: 300 };
+
+function gone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+test("status rejects when the process runs but does not answer", { timeout: 30_000 }, async () => {
+  const { layout, root } = setup();
+  const table = new Table(1, layout, stubRelease(root, "hang"), KEY, FAST);
+  await table.start();
+  try {
+    assert.deepEqual(await table.status(), { running: true, active: false, users: 0 });
+    writeFileSync(resolve(layout.tables, "1/hang"), "");
+    // A table that cannot say how many players it has must never look free.
+    await assert.rejects(table.status(), /did not answer/);
+  } finally {
+    await table.stop();
+  }
+});
+
+test("start gives up after readyMs with the log tail, and the child is gone", { timeout: 30_000 }, async () => {
+  const { layout, root } = setup();
+  const table = new Table(1, layout, stubRelease(root, "silent"), KEY, FAST);
+  const began = Date.now();
+  const err: Error = await table.start().then(() => assert.fail("start resolved"), (e: Error) => e);
+  assert.match(err.message, /did not answer within 1\.5 s/);
+  assert.match(err.message, /stub silent listening/, "no log tail in the error");
+  assert.ok(Date.now() - began < 10_000, "start waited far longer than readyMs");
+  const pid = Number(/pid (\d+)/.exec(err.message)?.[1]);
+  assert.ok(gone(pid), "the child still runs");
+  assert.equal(table.pid, undefined);
+  assert.equal(existsSync(table.socketPath), false, "the socket was left behind");
+});
+
+test("stop sends SIGKILL after stopMs and then removes the lock", { timeout: 30_000 }, async () => {
+  const { layout, root } = setup();
+  const table = new Table(1, layout, stubRelease(root, "stubborn"), KEY, FAST);
+  await table.start();
+  const pid = table.pid!;
+  const lock = resolve(layout.tables, "1/Config/options.json.lock");
+  assert.ok(existsSync(lock));
+  const began = Date.now();
+  await table.stop();
+  assert.ok(Date.now() - began >= 900, "stop did not wait for SIGTERM first");
+  assert.ok(table.log().some((l) => l.includes("stub ignores SIGTERM")), "no SIGTERM was sent");
+  assert.ok(gone(pid), "the child still runs");
+  assert.equal(existsSync(lock), false, "the lock was left behind");
+  assert.equal(existsSync(table.socketPath), false, "the socket was left behind");
+});
+
+// Install leftovers of Task 5 (dnd5e-unpack-<hex>, dnd5e-old-<hex>) hold a system.json with id
+// "dnd5e": copied, Foundry would see two systems with one id.
+test("only packages whose manifest id is their folder name are copied; others are removed from the table", { timeout: 60_000 }, async () => {
+  const { layout } = setup();
+  const data = resolve(layout.tables, "1/Data");
+  chmodSync(layout.shared.systems, 0o755);
+  chmodSync(layout.shared.modules, 0o755);
+  for (const name of ["dnd5e-unpack-ab12cd34", "dnd5e-old-ab12cd34"]) {
+    mkdirSync(resolve(layout.shared.systems, name));
+    writeFileSync(resolve(layout.shared.systems, name, "system.json"), JSON.stringify({ id: "dnd5e", version: "6.1.2" }));
+  }
+  mkdirSync(resolve(layout.shared.modules, "some-module-old-ab12cd34"));
+  writeFileSync(resolve(layout.shared.modules, "some-module-old-ab12cd34/module.json"), JSON.stringify({ id: "some-module", version: "0.9.0" }));
+  mkdirSync(resolve(layout.shared.modules, "no-manifest"));
+  // Copies an earlier start made of such leftovers.
+  mkdirSync(resolve(data, "systems/dnd5e-old-ffff0000"), { recursive: true });
+  writeFileSync(resolve(data, "systems/dnd5e-old-ffff0000/system.json"), JSON.stringify({ id: "dnd5e", version: "6.1.1" }));
+
+  const table = new Table(1, layout, RELEASE, KEY);
+  await table.start();
+  await table.stop();
+  assert.deepEqual(readdirSync(resolve(data, "systems")).sort(), ["README.txt", "dnd5e"]);
+  assert.deepEqual(readdirSync(resolve(data, "modules")).sort(), ["README.txt", "some-module"]);
+});
+
+// The copy of a large tree must not freeze the other tables' traffic.
+test("copying a package leaves the event loop running", { timeout: 60_000 }, async () => {
+  const { layout } = setup();
+  chmodSync(layout.shared.modules, 0o755);
+  const big = resolve(layout.shared.modules, "big-module");
+  mkdirSync(big);
+  writeFileSync(resolve(big, "module.json"), JSON.stringify({ id: "big-module", version: "1.0.0" }));
+  for (let d = 0; d < 20; d++) {
+    mkdirSync(resolve(big, `d${d}`));
+    for (let f = 0; f < 100; f++) writeFileSync(resolve(big, `d${d}/f${f}`), Buffer.alloc(4096, 1));
+  }
+  readOnly(big);
+  const modules = resolve(layout.tables, "1/Data/modules");
+  let seen = 0;
+  const timer = setInterval(() => {
+    if (existsSync(modules) && readdirSync(modules).some((n) => n.startsWith(".copy-big-module"))) seen++;
+  }, 1);
+  const table = new Table(1, layout, RELEASE, KEY);
+  try {
+    await table.start();
+  } finally {
+    clearInterval(timer);
+    await table.stop();
+  }
+  assert.ok(seen >= 2, `a timer ran ${seen} times while the copy was in progress`);
+  assert.ok(existsSync(resolve(modules, "big-module/d19/f99")));
+});
+
+// A copy that fails partway (here: a FIFO, which Node does not copy) must not leave a temp
+// folder behind; one left by a crash, read-only as copies of shared/ start out, is removed.
+test("a failed copy leaves no temp folder, and read-only leftovers are removed at the next start", { timeout: 60_000 }, async () => {
+  const { layout } = setup();
+  const systems = resolve(layout.tables, "1/Data/systems");
+  const leftover = resolve(systems, ".copy-dnd5e-deadbeef");
+  mkdirSync(resolve(leftover, "packs/items"), { recursive: true });
+  writeFileSync(resolve(leftover, "packs/items/CURRENT"), "x");
+  readOnly(leftover);
+
+  const shared = resolve(layout.shared.systems, "dnd5e");
+  chmodSync(shared, 0o755);
+  mkdirSync(resolve(shared, "zz"));
+  execFileSync("mkfifo", [resolve(shared, "zz/pipe")]);
+  const table = new Table(1, layout, RELEASE, KEY);
+  await assert.rejects(table.start(), /FIFO|pipe/i);
+  assert.deepEqual(readdirSync(systems).filter((n) => n.startsWith(".")), [], "a temp folder was left behind");
+  assert.equal(table.pid, undefined);
+
+  rmSync(resolve(shared, "zz"), { recursive: true });
+  await table.start();
+  await table.stop();
+  assert.deepEqual(readdirSync(systems).sort(), ["README.txt", "dnd5e"]);
+});

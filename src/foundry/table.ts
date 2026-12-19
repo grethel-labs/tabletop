@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { hkdfSync, pbkdf2Sync, randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmod, cp, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import http, { type IncomingHttpHeaders } from "node:http";
 import net from "node:net";
 import { resolve } from "node:path";
@@ -11,13 +12,20 @@ import type { Release } from "./release.ts";
 // route prefix play/<n> (docs/foundry-contract.md). The caller runs one operation at a time
 // per table.
 
-const READY_MS = 90_000;
-const STOP_MS = 15_000;
-const STATUS_MS = 5_000;
 const KEEP_LINES = 1_000;
 const TAIL_LINES = 30;
 const WORLD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const ANSI = /\x1b\[[0-9;]*m/g;
+
+// How long to wait: for the first answer after a start, for the exit after SIGTERM before
+// SIGKILL, and for an answer to api/status. Tests shorten them.
+export interface TableOptions {
+  readyMs?: number;
+  stopMs?: number;
+  statusMs?: number;
+}
+
+const DEFAULTS: Required<TableOptions> = { readyMs: 90_000, stopMs: 15_000, statusMs: 5_000 };
 
 export interface TableStatus {
   running: boolean;
@@ -62,13 +70,16 @@ export class Table {
   #alive = false;
   #lines: string[] = [];
   #partial = { stdout: "", stderr: "" };
+  readonly #timing: Required<TableOptions>;
 
   constructor(
     readonly n: number,
     private readonly layout: Layout,
     private readonly release: Release,
     private readonly portalKey: string,
+    options: TableOptions = {},
   ) {
+    this.#timing = { ...DEFAULTS, ...options };
     this.dir = resolve(layout.tables, String(n));
     this.socketPath = resolve(this.dir, "foundry.sock");
     this.prefix = `play/${n}`;
@@ -91,7 +102,7 @@ export class Table {
     if (await answers(this.socketPath)) throw new Error(`table ${this.n} is already running: a process answers on its socket`);
 
     this.#configure();
-    this.#link(worldId);
+    await this.#prepare(worldId);
     rmSync(this.socketPath, { force: true });
     this.#spawn(worldId);
     try {
@@ -102,13 +113,13 @@ export class Table {
     }
   }
 
-  // SIGTERM, SIGKILL after 15 s. Either SIGTERM outcome is a clean stop: exit 0 once Foundry has
+  // SIGTERM, SIGKILL after stopMs (15 s). Either SIGTERM outcome is a clean stop: exit 0 once Foundry has
   // set its handlers, or killed by the signal before that (which leaves the socket).
   async stop(): Promise<void> {
     const child = this.#child;
     if (!child) return;
     if (this.#running()) {
-      const timer = setTimeout(() => child.kill("SIGKILL"), STOP_MS);
+      const timer = setTimeout(() => child.kill("SIGKILL"), this.#timing.stopMs);
       child.kill("SIGTERM");
       await this.#exited;
       clearTimeout(timer);
@@ -170,14 +181,14 @@ export class Table {
     writeAtomic(resolve(config, "admin.txt"), hash);
   }
 
-  #link(worldId: string | undefined): void {
+  async #prepare(worldId: string | undefined): Promise<void> {
     const data = resolve(this.dir, "Data");
     for (const sub of ["systems", "modules", "worlds"]) mkdirSync(resolve(data, sub), { recursive: true });
     if (!existsSync(resolve(this.layout.shared.systems, "dnd5e/system.json"))) {
       throw new Error(`table ${this.n}: the dnd5e system is not installed in ${this.layout.shared.systems}`);
     }
-    syncPackages(this.layout.shared.systems, resolve(data, "systems"), "system.json", { removeOthers: false });
-    syncPackages(this.layout.shared.modules, resolve(data, "modules"), "module.json", { removeOthers: true });
+    await syncPackages(this.layout.shared.systems, resolve(data, "systems"), "system.json", { removeOthers: false });
+    await syncPackages(this.layout.shared.modules, resolve(data, "modules"), "module.json", { removeOthers: true });
 
     unlinkCampaign(this.dir);
     // Foundry makes Data/assets a folder with only its README when no world is linked.
@@ -235,7 +246,8 @@ export class Table {
   }
 
   async #ready(worldId: string | undefined): Promise<void> {
-    const deadline = Date.now() + READY_MS;
+    const { readyMs } = this.#timing;
+    const deadline = Date.now() + readyMs;
     for (;;) {
       if (!this.#running()) throw new Error(`table ${this.n} exited before it answered:\n${this.#tail()}`);
       let st: Record<string, unknown> | undefined;
@@ -248,13 +260,13 @@ export class Table {
         if (worldId === undefined || (st.active === true && st.world === worldId)) return;
         throw new Error(`table ${this.n} did not load world ${worldId}:\n${this.#tail()}`);
       }
-      if (Date.now() > deadline) throw new Error(`table ${this.n} did not answer within ${READY_MS / 1000} s:\n${this.#tail()}`);
+      if (Date.now() > deadline) throw new Error(`table ${this.n} did not answer within ${readyMs / 1000} s:\n${this.#tail()}`);
       await new Promise((r) => setTimeout(r, 200));
     }
   }
 
   async #apiStatus(): Promise<Record<string, unknown>> {
-    const res = await this.request("/api/status", { timeoutMs: STATUS_MS });
+    const res = await this.request("/api/status", { timeoutMs: this.#timing.statusMs });
     if (res.status !== 200) throw new Error(`table ${this.n} answered api/status with ${res.status}`);
     return JSON.parse(res.body) as Record<string, unknown>;
   }
@@ -282,60 +294,86 @@ export async function cleanStale(layout: Layout): Promise<number[]> {
 
 // Each table runs its own writable copy of every shared system and module: Foundry writes to a
 // package's LevelDB compendium packs and holds their locks while a world runs (docs/tried.md), and
-// shared/ stays read-only. A copy is made when it is missing or its manifest's version differs from
-// the shared one, in a temp folder next to it, then renamed into place. With removeOthers, copies of
-// packages no longer in shared are removed. Foundry's README.txt and other plain files stay.
-function syncPackages(shared: string, target: string, manifest: string, { removeOthers }: { removeOthers: boolean }): void {
+// shared/ stays read-only. Only folders whose manifest id is their name are packages; others, such
+// as install leftovers ("dnd5e-old-<hex>"), would give Foundry two packages with one id.
+// A copy is made when it is missing or its manifest's version differs from the shared one, in a
+// temp folder next to it, then renamed into place. Per-table folders that are not a package are
+// removed; with removeOthers, so are copies of packages no longer in shared. Foundry's README.txt
+// and other plain files stay. All of it is asynchronous: a 138 MB system must not stall the
+// portal's other tables.
+async function syncPackages(shared: string, target: string, manifest: string, { removeOthers }: { removeOthers: boolean }): Promise<void> {
   // Leftovers of a copy that did not finish; Foundry would find them as packages.
-  for (const name of readdirSync(target)) if (name.startsWith(".copy-") || name.startsWith(".old-")) rmSync(resolve(target, name), { recursive: true, force: true });
+  for (const name of await readdir(target)) {
+    if (name.startsWith(".copy-") || name.startsWith(".old-")) await forceRemove(resolve(target, name));
+  }
   const wanted = new Set<string>();
-  for (const entry of readdirSync(shared, { withFileTypes: true })) {
+  for (const entry of await readdir(shared, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-    wanted.add(entry.name);
     const source = resolve(shared, entry.name);
+    const want = await manifestOf(source, manifest);
+    if (want?.id !== entry.name) continue;
+    wanted.add(entry.name);
     const at = resolve(target, entry.name);
-    const have = versionOf(at, manifest);
-    if (isLink(at)) unlinkSync(at);
-    else if (have !== undefined && have === versionOf(source, manifest)) continue;
+    if (isLink(at)) await unlink(at);
+    else {
+      const have = (await manifestOf(at, manifest))?.version;
+      if (have !== undefined && have === want.version) continue;
+    }
     const tmp = resolve(target, `.copy-${entry.name}-${randomBytes(4).toString("hex")}`);
-    cpSync(source, tmp, { recursive: true });
-    makeWritable(tmp);
+    try {
+      await cp(source, tmp, { recursive: true });
+      await makeWritable(tmp);
+    } catch (err) {
+      // If even this fails, the next start's sweep tries again.
+      await forceRemove(tmp).catch(() => undefined);
+      throw err;
+    }
     if (existsSync(at)) {
       const old = resolve(target, `.old-${entry.name}-${randomBytes(4).toString("hex")}`);
-      renameSync(at, old);
-      renameSync(tmp, at);
-      rmSync(old, { recursive: true, force: true });
+      await rename(at, old);
+      await rename(tmp, at);
+      await forceRemove(old);
     } else {
-      renameSync(tmp, at);
+      await rename(tmp, at);
     }
   }
-  if (!removeOthers) return;
-  for (const entry of readdirSync(target, { withFileTypes: true })) {
+  for (const entry of await readdir(target, { withFileTypes: true })) {
     if (wanted.has(entry.name)) continue;
     const at = resolve(target, entry.name);
-    if (entry.isSymbolicLink()) unlinkSync(at);
-    else if (entry.isDirectory()) rmSync(at, { recursive: true, force: true });
+    if (entry.isSymbolicLink()) {
+      if (removeOthers) await unlink(at);
+    } else if (entry.isDirectory()) {
+      if (removeOthers || (await manifestOf(at, manifest))?.id !== entry.name) await forceRemove(at);
+    }
   }
 }
 
-// The manifest's version, or undefined when it cannot be read; then the copy is made again.
-function versionOf(dir: string, manifest: string): string | undefined {
+// The manifest's id and version, or undefined when it cannot be read.
+async function manifestOf(dir: string, manifest: string): Promise<{ id?: string; version?: string } | undefined> {
   try {
-    const version = JSON.parse(readFileSync(resolve(dir, manifest), "utf8")).version;
-    return version === undefined ? undefined : String(version);
+    const json = JSON.parse(await readFile(resolve(dir, manifest), "utf8"));
+    return { id: json.id === undefined ? undefined : String(json.id), version: json.version === undefined ? undefined : String(json.version) };
   } catch {
     return undefined;
   }
 }
 
-// The copy keeps the read-only modes of shared/: folders become 0755 and files 0644.
-function makeWritable(dir: string): void {
-  chmodSync(dir, 0o755);
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+// Copies keep the read-only modes of shared/ (Node's copy keeps modes): folders become 0755 and
+// files 0644. Each folder is made writable before its entries, so this also works on a tree
+// that a user that is not root could otherwise not change.
+async function makeWritable(dir: string): Promise<void> {
+  await chmod(dir, 0o755);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
     const at = resolve(dir, entry.name);
-    if (entry.isDirectory()) makeWritable(at);
-    else if (entry.isFile()) chmodSync(at, 0o644);
+    if (entry.isDirectory()) await makeWritable(at);
+    else if (entry.isFile()) await chmod(at, 0o644);
   }
+}
+
+// Removes a copy or a partial copy, read-only folders included.
+async function forceRemove(dir: string): Promise<void> {
+  await makeWritable(dir).catch(() => undefined);
+  await rm(dir, { recursive: true, force: true });
 }
 
 // Foundry's data path lock (proper-lockfile): a directory next to options.json.
