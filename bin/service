@@ -343,7 +343,13 @@ start_and_check() { # restart if anything changed or it does not run; 0 when hea
 # The installation steps apply and upgrade share. --stage stops before settings and start.
 install_all() { # STAGE CONFIG
   need_built
-  install_packages
+  if [ "$OFFLINE_STAGE" = 1 ]; then
+    # VM image builder has installed checksum-verified Node; normal apply installs
+    # any missing curl, xz and CA packages before starting the service.
+    [ -x "$OPT/node-v$NODE_VERSION/bin/node" ] || failed "offline stage needs the verified Node.js $NODE_VERSION installed first"
+  else
+    install_packages
+  fi
   install_node
   install_user
   install_code
@@ -533,7 +539,7 @@ op_destroy() {
 }
 
 # --- Arguments -----------------------------------------------------------------------------
-CONFIG=""; TO=""; FROM=""; PURGE=0; STAGE=0
+CONFIG=""; TO=""; FROM=""; PURGE=0; STAGE=0; OFFLINE_STAGE=0
 OPERATION=${1:-}
 [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do
@@ -544,12 +550,14 @@ while [ $# -gt 0 ]; do
     --from) FROM=${2:-}; shift 2 || invalid "--from needs a file" ;;
     --purge) PURGE=1; shift ;;
     --stage) STAGE=1; shift ;;
+    --offline-stage) OFFLINE_STAGE=1; shift ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) FORMAT=${FORMAT:-human}; invalid "unknown argument $1" ;;
   esac
 done
 case "$FORMAT" in human|json) ;; *) FORMAT=human; invalid "--format is human or json" ;; esac
 [[ $OPERATIONS == *" $OPERATION "* ]] || invalid "unknown operation '${OPERATION}'; one of:${OPERATIONS% }"
+[ "$OFFLINE_STAGE" = 0 ] || { [ "$OPERATION" = apply ] && [ "$STAGE" = 1 ]; } || invalid "--offline-stage requires apply --stage"
 # A backup written to standard output must be the only thing there.
 if [ "$OPERATION" = backup ] && [ "$TO" = - ]; then OUT_FD=2; fi
 trap 'on_error $LINENO' ERR

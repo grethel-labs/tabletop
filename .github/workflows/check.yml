@@ -243,28 +243,11 @@ jobs:
           sudo chmod 0644 /boot/vmlinuz-*
           # KVM for QEMU, when the runner offers it.
           if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
-          # libguestfs gives the appliance its network through passt; Ubuntu's AppArmor
-          # profile for passt does not allow how libguestfs starts it.
-          if [ -f /etc/apparmor.d/usr.bin.passt ]; then sudo apparmor_parser -R /etc/apparmor.d/usr.bin.passt; fi
       - name: VM image
-        run: |
-          log=$(mktemp "$RUNNER_TEMP/tabletop-vm-debug.XXXXXX")
-          trap 'rm -f "$log"' EXIT
-          # The invoking user owns the private log; sudo must not create it.
-          # shellcheck disable=SC2024
-          if sudo env LIBGUESTFS_DEBUG=1 scripts/build-vm.sh "$RUNNER_TEMP/out/tabletop-0.0.0-ci.tar.gz" "$RUNNER_TEMP/out" >"$log" 2>&1; then
-            echo "VM image built successfully."
-          else
-            status=$?
-            echo "VM image build failed (exit $status). Debug log is not printed."
-            # Report fixed categories only: verbose output may contain guest data.
-            for pattern in 'passt' 'permission denied' 'operation not permitted' 'apparmor' 'address already in use' 'no such file or directory' 'network is unreachable'; do
-              if grep -Fqi "$pattern" "$log"; then
-                echo "Diagnostic marker present: $pattern"
-              fi
-            done
-            exit "$status"
-          fi
+        run: sudo scripts/build-vm.sh "$RUNNER_TEMP/out/tabletop-0.0.0-ci.tar.gz" "$RUNNER_TEMP/out"
+      - name: What libguestfs sees, when the VM image failed
+        if: failure()
+        run: sudo libguestfs-test-tool 2>&1 | tail -n 80
       - name: Boot the VM image with cloud-init settings and wait for /healthz
         run: sudo scripts/ci-vm.sh "$RUNNER_TEMP/out/tabletop-0.0.0-ci-vm-amd64.qcow2"
       - name: Sizes
