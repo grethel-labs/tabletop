@@ -38,6 +38,12 @@ cp -a "$WORK/build/package.json" "$WORK/build/package-lock.json" "$WORK/build/di
 cp "$ROOT/bin/service" "$ROOT/bin/tabletop.service" "$top/bin/"
 cp "$ROOT/container/node.sha256" "$top/container/"
 cp "$ROOT/examples/tabletop.env" "$top/examples/"
+# The marks the portal serves; it reads them from the folder above dist/ (design I1).
+mkdir -p "$top/assets"
+cp -a "$ROOT/assets/brand" "$top/assets/"
+for file in icon.svg icon-512.png logo-light.svg logo-dark.svg; do
+  test -f "$top/assets/brand/$file" || { echo "FAILED: assets/brand/$file is missing" >&2; exit 1; }
+done
 for file in LICENSE README.md CHANGELOG.md SECURITY.md service.yaml; do
   if [ -f "$ROOT/$file" ]; then cp "$ROOT/$file" "$top/"; fi
 done

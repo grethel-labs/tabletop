@@ -32,7 +32,9 @@ tar --zstd -tvf "$OUT/$target" > "$list"
 node=$(sed -n 's/.*node-v\([0-9.]*\)-linux-x64.*/\1/p' "$HERE/../container/node.sha256")
 for path in ./opt/tabletop/current "./opt/tabletop/node-v$node/bin/node" "./opt/tabletop/$version/dist/main.js" \
             ./etc/systemd/system/tabletop.service ./etc/systemd/system/multi-user.target.wants/tabletop.service \
-            ./var/lib/tabletop/; do
+            ./var/lib/tabletop/ "./opt/tabletop/$version/assets/brand/icon.svg" \
+            "./opt/tabletop/$version/assets/brand/icon-512.png" "./opt/tabletop/$version/assets/brand/logo-light.svg" \
+            "./opt/tabletop/$version/assets/brand/logo-dark.svg"; do
   grep -q " $path\( \|$\)" "$list" || { echo "FAILED: $path is not in the template" >&2; exit 1; }
 done
 if grep -q ' ./etc/tabletop/tabletop.env$' "$list"; then

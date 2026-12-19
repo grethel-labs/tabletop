@@ -53,13 +53,15 @@ if grep -E -i '(^|/)(foundryvtt[^/]*|resources/app)(/|$)|(^|/)license\.json$|(^|
     | grep -v -E '^(usr/share|etc/ssl|usr/lib/ssl)/|^app/node_modules/'; then
   fail "the image holds files of Foundry, a license or a key (above)"
 fi
-for path in app/dist/main.js app/package.json app/node_modules/ usr/local/bin/node usr/bin/tini; do
+for path in app/dist/main.js app/package.json app/node_modules/ usr/local/bin/node usr/bin/tini \
+            app/assets/brand/icon.svg app/assets/brand/icon-512.png \
+            app/assets/brand/logo-light.svg app/assets/brand/logo-dark.svg; do
   grep -q -x "$path" "$WORK/files" || fail "$path is missing"
 done
 for path in app/src/ app/test/ app/spike/ app/.git/; do
   if grep -q -x "$path" "$WORK/files"; then fail "$path is in the image"; fi
 done
-ok "no Foundry, no license, no key; the built portal without its sources and tests"
+ok "no Foundry, no license, no key; the built portal and its marks, without its sources and tests"
 
 # --- Sealed, with the sandbox's settings ----------------------------------------------
 sandbox_env "$WORK/sandbox.env"

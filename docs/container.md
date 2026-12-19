@@ -62,7 +62,8 @@ portal has a `build` script, the stand-in `scripts/stub-portal`
 
 - runs as 1000:1000 under `tini`, with the OCI labels `source`, `revision` and `version`;
   nothing but `PATH`, `NODE_ENV` and the two data directories in its environment;
-- no Foundry, license, key or `options.json` file in it; no sources, tests or spike;
+- no Foundry, license, key or `options.json` file in it; no sources, tests or spike; the
+  marks the portal serves in `/app/assets/brand/`;
 - sealed as OpsTend's sandbox runs it (read-only, no capabilities, no network, a
   throwaway 48-hex value for each secret): `/healthz` answers, the log says it listens and
   holds no secret value;

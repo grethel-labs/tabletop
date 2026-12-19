@@ -43,6 +43,8 @@ RUN set -eu; \
     mkdir /out; \
     mkdir -p node_modules; \
     cp -a package.json package-lock.json dist node_modules /out/; \
+    mkdir -p /out/assets; \
+    cp -a assets/brand /out/assets/; \
     if [ -f LICENSE ]; then cp LICENSE /out/; fi; \
     test -f /out/dist/main.js
 
