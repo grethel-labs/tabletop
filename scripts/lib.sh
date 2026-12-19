@@ -66,5 +66,7 @@ processes_inside() { # RUNTIME CONTAINER
     }'
 }
 zombies_inside() { # RUNTIME CONTAINER
-  processes_inside "$1" "$2" | grep -c '^Z' || true
+  local procs
+  procs=$(processes_inside "$1" "$2")
+  grep -c '^Z' <<< "$procs" || true
 }

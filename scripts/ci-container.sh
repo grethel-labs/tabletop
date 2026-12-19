@@ -78,7 +78,8 @@ ok "no setting value in the log"
 [ "$(docker exec "$P" id -u)" = 1000 ] || fail "the process does not run as 1000"
 [ "$(zombies_inside docker "$P")" = 0 ] || fail "a zombie process"
 if [ "$STUB" = stub ]; then
-  processes_inside docker "$P" | grep -q -F "process.on('SIGTERM'" || { processes_inside docker "$P"; fail "the stand-in table does not run"; }
+  procs=$(processes_inside docker "$P")
+  grep -q -F "process.on('SIGTERM'" <<< "$procs" || { echo "$procs"; fail "the stand-in table does not run"; }
   ok "the stand-in table runs as a child process; no zombie"
 fi
 
