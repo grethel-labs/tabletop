@@ -72,7 +72,9 @@ The template has an empty machine id and no SSH host keys; each container gets i
 ## From the VM image
 
 `tabletop-<version>-vm-amd64.qcow2` is Debian 13's generic cloud image with the release
-installed. Give it the settings with cloud-init and let cloud-init run the installer:
+installed. The builder downloads and checks Node.js before staging the VM with networking
+disabled. The first regular apply installs any missing curl, xz and CA packages, applies
+the settings and starts the service. Give it the settings with cloud-init:
 
 ```yaml
 #cloud-config

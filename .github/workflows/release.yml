@@ -292,9 +292,6 @@ jobs:
           # libguestfs reads the host's kernel; Ubuntu keeps it readable by root only.
           sudo chmod 0644 /boot/vmlinuz-*
           if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
-          # libguestfs gives the appliance its network through passt; Ubuntu's AppArmor
-          # profile for passt does not allow how libguestfs starts it.
-          if [ -f /etc/apparmor.d/usr.bin.passt ]; then sudo apparmor_parser -R /etc/apparmor.d/usr.bin.passt; fi
       - name: VM image
         run: sudo scripts/build-vm.sh "$RUNNER_TEMP/out/tabletop-$VERSION.tar.gz" "$RUNNER_TEMP/out"
       - name: Boot this VM image with cloud-init settings and wait for /healthz
