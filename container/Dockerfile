@@ -39,6 +39,7 @@ RUN set -eu; \
     npm run build; \
     npm prune --omit=dev --no-audit --no-fund; \
     mkdir /out; \
+    mkdir -p node_modules; \
     cp -a package.json package-lock.json dist node_modules /out/; \
     if [ -f LICENSE ]; then cp LICENSE /out/; fi; \
     test -f /out/dist/main.js

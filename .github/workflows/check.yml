@@ -150,7 +150,8 @@ jobs:
       - name: Try it sealed with Docker
         env:
           PORTAL: ${{ steps.context.outputs.portal }}
-        run: scripts/ci-container.sh tabletop:ci "$([ "$PORTAL" = stub ] && echo stub || true)"
+        run: |
+          if [ "$PORTAL" = stub ]; then scripts/ci-container.sh tabletop:ci stub; else scripts/ci-container.sh tabletop:ci; fi
 
   podman:
     name: Image under rootless Podman, with OpsTend's options
