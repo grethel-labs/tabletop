@@ -68,12 +68,12 @@ jobs:
       # The LDAP tests start their own slapd (test/fixtures/ldap) on a free local port,
       # with its configuration in a temporary folder: Ubuntu's AppArmor profile for slapd
       # would refuse that folder, and the packaged server is not used.
-      - name: slapd for the LDAP fixture
+      - name: slapd and openssl for the LDAP fixture
         if: steps.portal.outputs.present == 'true'
         run: |
           echo "slapd slapd/no_configuration boolean true" | sudo debconf-set-selections
           sudo apt-get update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends slapd ldap-utils
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends slapd ldap-utils openssl
           sudo systemctl disable --now slapd || true
           if [ -f /etc/apparmor.d/usr.sbin.slapd ]; then
             sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.slapd || true
