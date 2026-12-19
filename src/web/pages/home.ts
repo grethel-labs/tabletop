@@ -1,0 +1,84 @@
+// Home: my campaigns (role, where it runs, Join or Load), the tables, a new campaign; and unload.
+import type { FastifyInstance } from "fastify";
+import type { Campaign } from "../../campaigns.ts";
+import { canSee, canUnload, type Person, type TableView } from "../../rules.ts";
+import { csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
+import { personOf, viewer, type Web } from "../server.ts";
+
+export const ROLE_NAMES: Record<string, string> = { gm: "Game master", player: "Player" };
+
+function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Html {
+  const role = Object.hasOwn(c.members, p.uid) ? ROLE_NAMES[c.members[p.uid]!] : undefined;
+  const at = views.find((t) => t.campaignId === c.id);
+  const where = at ? html`Table ${at.n}, ${at.users} playing` : html`<span class="muted">Not loaded</span>`;
+  const action = at
+    ? html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button>Join</button></form>`
+    : views.length > 0
+      ? html`<form method="post" action="/campaigns/${c.id}/load" class="inline">${csrfField(v)}
+<select name="table" aria-label="Table">${views.map((t) => html`<option value="${t.n}">Table ${t.n}${t.campaignId ? " (in use)" : ""}</option>`)}</select>
+<button>Load</button></form>`
+      : "";
+  return html`<tr><td><a href="/campaigns/${c.id}">${c.title}</a></td><td>${role ?? (p.admin ? "Admin" : "")}</td><td>${where}</td><td>${action}</td></tr>`;
+}
+
+// A table shows a campaign's title only to someone who may see that campaign.
+function tableRow(p: Person, v: Viewer, t: TableView, c: Campaign | undefined): Html {
+  const what = !t.campaignId
+    ? html`<span class="muted">Free</span>`
+    : c && canSee(p, c)
+      ? html`<a href="/campaigns/${c.id}">${c.title}</a>`
+      : "Another campaign";
+  const unload =
+    t.campaignId && canUnload(p, t, c)
+      ? html`<form method="post" action="/tables/${t.n}/unload" class="inline">${csrfField(v)}<button>Unload</button></form>`
+      : "";
+  return html`<tr><td>Table ${t.n}</td><td>${what}</td><td>${t.users} connected</td><td>${unload}</td></tr>`;
+}
+
+export function homeRoutes(app: FastifyInstance, web: Web): void {
+  app.get("/", async (req, reply) => {
+    const s = web.signedIn(req, reply);
+    if (!s) return reply;
+    const p = personOf(s);
+    const v = viewer(s);
+    const views = await web.tables.views();
+    const all = web.campaigns.list();
+    const byId = new Map(all.map((c) => [c.id, c]));
+    const mine = all.filter((c) => canSee(p, c));
+    const body = html`<h1>Campaigns</h1>
+${mine.length > 0
+  ? html`<table><thead><tr><th>Title</th><th>Role</th><th>Where</th><th></th></tr></thead>
+<tbody>${mine.map((c) => campaignRow(p, v, c, views))}</tbody></table>`
+  : html`<p class="muted">No campaigns yet.</p>`}
+<h2>Tables</h2>
+${views.length > 0
+  ? html`<table><tbody>${views.map((t) => tableRow(p, v, t, t.campaignId ? byId.get(t.campaignId) : undefined))}</tbody></table>`
+  : html`<p class="muted">No tables: the portal has no license keys.</p>`}
+${p.admin
+  ? ""
+  : html`<h2>New campaign</h2>
+<form method="post" action="/campaigns">${csrfField(v)}
+<label>Title <input name="title" maxlength="100" required></label>
+<button>Create</button></form>`}`;
+    return web.send(reply, 200, document("Home", body, v));
+  });
+
+  app.post<{ Params: { n: string } }>("/tables/:n/unload", async (req, reply) => {
+    const s = web.posting(req, reply);
+    if (!s) return reply;
+    const p = personOf(s);
+    const t = /^\d{1,4}$/.test(req.params.n) ? (await web.tables.views()).find((x) => x.n === Number(req.params.n)) : undefined;
+    if (!t) return web.send(reply, 404, message("Not found", "There is nothing here.", viewer(s)));
+    if (!t.campaignId) return reply.redirect("/", 303);
+    if (!canUnload(p, t, web.campaigns.get(t.campaignId))) {
+      return web.send(reply, 403, message("Refused", "Only a member of the loaded campaign can unload it, and only while nobody plays.", viewer(s)));
+    }
+    try {
+      await web.tables.unload(p, t.n);
+    } catch (e) {
+      return web.failed(reply, s, "unload", e);
+    }
+    web.log(`table ${t.n}: unloaded by ${p.uid}`);
+    return reply.redirect("/", 303);
+  });
+}

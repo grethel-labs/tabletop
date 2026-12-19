@@ -1,0 +1,222 @@
+// A campaign: create, settings (title and members), delete, and load onto a table.
+// Someone who may not see a campaign gets the same 404 as for one that does not exist.
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { isReservedUid } from "../../auth/admin.ts";
+import { LdapUnavailable } from "../../auth/ldap.ts";
+import type { Campaign, Role } from "../../campaigns.ts";
+import { canDelete, canLoad, canManage, canSee, type LoadDecision, type Person } from "../../rules.ts";
+import { CONFIRM_DELETE, csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
+import { personOf, viewer, type Web } from "../server.ts";
+import type { Session } from "../session.ts";
+import { ROLE_NAMES } from "./home.ts";
+import { DIRECTORY_DOWN } from "./signin.ts";
+
+const MAX_TITLE = 100;
+type Choice = "gm" | "player" | "none";
+const PICKS: readonly Choice[] = ["none", "player", "gm"];
+const PICK_NAMES: Record<Choice, string> = { none: "Not a member", player: "Player", gm: "Game master" };
+
+const REFUSALS: Record<Exclude<LoadDecision, { ok: true }>["reason"], string> = {
+  "not-member": "Only members of a campaign can load it.",
+  "in-use": "People are playing at that table. Only the admin can load another campaign there now.",
+  "loaded-elsewhere": "This campaign already runs at another table. Unload it there first.",
+};
+
+// A title of 1 to 100 characters without control characters, or undefined.
+function cleanTitle(raw: string | undefined): string | undefined {
+  const t = raw?.trim();
+  return t && t.length <= MAX_TITLE && !/[\u0000-\u001f\u007f]/.test(t) ? t : undefined;
+}
+
+// Who may be picked as a member: the group's current members with a Directory, otherwise the
+// people who signed in. Never a reserved uid. Throws LdapUnavailable.
+async function pickable(web: Web): Promise<Person[]> {
+  const list = web.cfg.ldap ? await web.auth.ldapMembers(web.cfg.ldap, web.cfg.group) : web.people.list();
+  return list.filter((p) => !isReservedUid(p.uid)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function hidden(web: Web, reply: FastifyReply, s: Session): FastifyReply {
+  return web.send(reply, 404, message("Not found", "There is nothing here.", viewer(s)));
+}
+
+function visible(web: Web, s: Session, id: string): Campaign | undefined {
+  const c = web.campaigns.get(id);
+  return c && canSee(personOf(s), c) ? c : undefined;
+}
+
+function membersSection(web: Web, v: Viewer, c: Campaign, manage: boolean, picks: Person[] | undefined): Html {
+  const names = new Map((picks ?? []).map((p) => [p.uid, p.name]));
+  const nameOf = (uid: string) => names.get(uid) ?? web.people.name(uid) ?? uid;
+  const active = Object.entries(c.members).filter(([, r]) => r === "gm" || r === "player");
+  const readOnly = html`<ul>${active.map(([uid, r]) => html`<li>${nameOf(uid)} <span class="muted">(${uid})</span>: ${ROLE_NAMES[r]}${uid === c.owner ? ", owner" : ""}</li>`)}</ul>`;
+  if (!manage) return readOnly;
+  if (!picks) return html`<p class="notice">${DIRECTORY_DOWN} The member list cannot be changed now.</p>${readOnly}`;
+  const offered = new Set(picks.map((p) => p.uid));
+  const gone = active.filter(([uid]) => uid !== c.owner && !offered.has(uid));
+  const roleOf = (uid: string): Choice => {
+    const r = Object.hasOwn(c.members, uid) ? c.members[uid] : undefined;
+    return r === "gm" || r === "player" ? r : "none";
+  };
+  return html`<form method="post" action="/campaigns/${c.id}">${csrfField(v)}<input type="hidden" name="members" value="1">
+<table><tbody>
+<tr><td>${nameOf(c.owner)} <span class="muted">(${c.owner})</span></td><td>Owner, game master</td></tr>
+${picks
+  .filter((p) => p.uid !== c.owner)
+  .map(
+    (p) => html`<tr><td>${p.name} <span class="muted">(${p.uid})</span></td><td><select name="m.${p.uid}" aria-label="Role of ${p.name}">${PICKS.map(
+      (k) => html`<option value="${k}"${roleOf(p.uid) === k ? html` selected` : ""}>${PICK_NAMES[k]}</option>`,
+    )}</select></td></tr>`,
+  )}
+</tbody></table>
+<button>Save members</button></form>
+${gone.length > 0
+  ? html`<p class="muted">Not in the group any more (blocked at the next membership refresh): ${gone.map(([uid], i) => html`${i > 0 ? ", " : ""}${nameOf(uid)}`)}</p>`
+  : ""}`;
+}
+
+async function campaignPage(web: Web, s: Session, c: Campaign): Promise<Html> {
+  const p = personOf(s);
+  const v = viewer(s);
+  const manage = canManage(p, c);
+  let picks: Person[] | undefined;
+  if (manage) {
+    try {
+      picks = await pickable(web);
+    } catch (e) {
+      if (!(e instanceof LdapUnavailable)) throw e;
+      web.log(`campaign ${c.id}: member list: the directory cannot be reached: ${e.message}`);
+    }
+  }
+  const body = html`<h1>${c.title}</h1>
+${manage
+  ? html`<form method="post" action="/campaigns/${c.id}">${csrfField(v)}
+<label>Title <input name="title" value="${c.title}" maxlength="${MAX_TITLE}" required></label>
+<button>Save title</button></form>`
+  : ""}
+<h2>Members</h2>
+${membersSection(web, v, c, manage, picks)}
+${canDelete(p, c)
+  ? html`<h2>Delete</h2>
+<form method="post" action="/campaigns/${c.id}/delete" onsubmit="${CONFIRM_DELETE}">${csrfField(v)}
+<button class="danger">Delete this campaign</button></form>`
+  : ""}`;
+  return document(c.title, body, v);
+}
+
+// The members the form asks for. Only offered people change; someone taken off becomes "removed"
+// (Foundry blocks them), never dropped. undefined: a value that is not a role.
+function membersFrom(web: Web, req: FastifyRequest, c: Campaign, picks: Person[]): Record<string, Role> | undefined {
+  const next = new Map<string, Role>(Object.entries(c.members));
+  for (const p of picks) {
+    if (p.uid === c.owner) continue;
+    const want = web.field(req, `m.${p.uid}`);
+    if (want === undefined) continue;
+    if (want === "gm" || want === "player") next.set(p.uid, want);
+    else if (want === "none") {
+      if (next.has(p.uid)) next.set(p.uid, "removed");
+    } else return undefined;
+  }
+  return Object.fromEntries(next);
+}
+
+const sameMembers = (a: Record<string, Role>, b: Record<string, Role>): boolean =>
+  Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, r]) => Object.hasOwn(b, k) && b[k] === r);
+
+export function campaignRoutes(app: FastifyInstance, web: Web): void {
+  app.post("/campaigns", async (req, reply) => {
+    const s = web.posting(req, reply);
+    if (!s) return reply;
+    if (s.admin) {
+      return web.send(reply, 403, message("Refused", "The emergency admin does not own campaigns. Sign in as a person to create one.", viewer(s)));
+    }
+    const title = cleanTitle(web.field(req, "title"));
+    if (!title) return web.send(reply, 400, message("Title needed", `A title has 1 to ${MAX_TITLE} characters.`, viewer(s)));
+    const c = web.campaigns.create(title, s.uid);
+    web.log(`campaign ${c.id}: created by ${s.uid}`);
+    return reply.redirect(`/campaigns/${c.id}`, 303);
+  });
+
+  app.get<{ Params: { id: string } }>("/campaigns/:id", async (req, reply) => {
+    const s = web.signedIn(req, reply);
+    if (!s) return reply;
+    const c = visible(web, s, req.params.id);
+    if (!c) return hidden(web, reply, s);
+    return web.send(reply, 200, await campaignPage(web, s, c));
+  });
+
+  app.post<{ Params: { id: string } }>("/campaigns/:id", async (req, reply) => {
+    const s = web.posting(req, reply);
+    if (!s) return reply;
+    const c = visible(web, s, req.params.id);
+    if (!c) return hidden(web, reply, s);
+    if (!canManage(personOf(s), c)) return web.send(reply, 403, message("Refused", "Only game masters change a campaign.", viewer(s)));
+
+    const rawTitle = web.field(req, "title");
+    const title = rawTitle === undefined ? undefined : cleanTitle(rawTitle);
+    if (rawTitle !== undefined && !title) return web.send(reply, 400, message("Title needed", `A title has 1 to ${MAX_TITLE} characters.`, viewer(s)));
+
+    let members: Record<string, Role> | undefined;
+    if (web.field(req, "members") === "1") {
+      let picks: Person[];
+      try {
+        picks = await pickable(web);
+      } catch (e) {
+        if (!(e instanceof LdapUnavailable)) throw e;
+        web.log(`campaign ${c.id}: member list: the directory cannot be reached: ${e.message}`);
+        return web.send(reply, 503, message("Directory unavailable", `${DIRECTORY_DOWN} The members were not changed.`, viewer(s)));
+      }
+      members = membersFrom(web, req, c, picks);
+      if (!members) return web.send(reply, 400, message("Bad request", "A role is game master, player or not a member.", viewer(s)));
+    }
+
+    const changed = members !== undefined && !sameMembers(members, c.members);
+    web.campaigns.update(c.id, { title, members: changed ? members : undefined });
+    if (title !== undefined) web.log(`campaign ${c.id}: title changed by ${s.uid}`);
+    if (changed) {
+      web.log(`campaign ${c.id}: members changed by ${s.uid}`);
+      try {
+        await web.tables.memberChanged(c.id);
+      } catch (e) {
+        // The saved list stands; the world follows it at the next load or refresh.
+        web.log(`campaign ${c.id}: updating the running world failed: ${e instanceof Error ? e.name : "error"}`);
+      }
+    }
+    return reply.redirect(`/campaigns/${c.id}`, 303);
+  });
+
+  app.post<{ Params: { id: string } }>("/campaigns/:id/delete", async (req, reply) => {
+    const s = web.posting(req, reply);
+    if (!s) return reply;
+    const c = visible(web, s, req.params.id);
+    if (!c) return hidden(web, reply, s);
+    if (!canDelete(personOf(s), c)) return web.send(reply, 403, message("Refused", "Only the owner deletes a campaign.", viewer(s)));
+    if ((await web.tables.views()).some((t) => t.campaignId === c.id)) {
+      return web.send(reply, 409, message("Still loaded", "This campaign runs at a table. Unload it first.", viewer(s)));
+    }
+    web.campaigns.remove(c.id, new Date(web.clock()));
+    web.log(`campaign ${c.id}: deleted by ${s.uid}`);
+    return reply.redirect("/", 303);
+  });
+
+  app.post<{ Params: { id: string } }>("/campaigns/:id/load", async (req, reply) => {
+    const s = web.posting(req, reply);
+    if (!s) return reply;
+    const c = visible(web, s, req.params.id);
+    if (!c) return hidden(web, reply, s);
+    const p = personOf(s);
+    const raw = web.field(req, "table") ?? "";
+    const views = await web.tables.views();
+    const t = /^\d{1,4}$/.test(raw) ? views.find((x) => x.n === Number(raw)) : undefined;
+    if (!t) return web.send(reply, 400, message("No such table", "Pick one of the tables on the home page.", viewer(s)));
+    if (t.campaignId === c.id) return reply.redirect("/", 303);
+    const decision = canLoad(p, c, t, views.some((x) => x.n !== t.n && x.campaignId === c.id));
+    if (!decision.ok) return web.send(reply, 409, message("Refused", REFUSALS[decision.reason], viewer(s)));
+    try {
+      await web.tables.load(p, c.id, t.n);
+    } catch (e) {
+      return web.failed(reply, s, "load", e);
+    }
+    web.log(`table ${t.n}: ${c.id} loaded by ${p.uid}`);
+    return reply.redirect("/", 303);
+  });
+}
