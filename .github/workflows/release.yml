@@ -1,0 +1,379 @@
+name: Release
+
+# Every push to main runs the checks, then decides from the commits (Conventional
+# Commits) and the merged pull request's release:* label whether to publish a release:
+#
+# - the image ghcr.io/grethel-labs/tabletop:<version> for linux/amd64 and linux/arm64,
+#   each built and tried sealed on its own runner before it is pushed, then signed with
+#   cosign, with a CycloneDX SBOM and build provenance; no moving tags;
+# - a GitHub release "tabletop <version>" (not a pre-release) with the OpsTend adapter
+#   that names that image by digest (opstend-adapter.yaml), the host bundle, the LXC
+#   template, the VM image (booted here first) and the SBOM, with SHA256SUMS, Sigstore
+#   signatures and provenance; the major tag (v0, v1, ...) moves to it.
+#
+# A manual run is a dry run: it builds and tries everything, pushes and publishes
+# nothing, and keeps the files as workflow artifacts for a week.
+# Rules: https://github.com/grethel-labs/.github/blob/main/actions/README.md
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/grethel-labs/tabletop
+
+jobs:
+  checks:
+    uses: ./.github/workflows/check.yml
+
+  plan:
+    needs: checks
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      major-tag: ${{ steps.plan.outputs.major-tag }}
+      notes: ${{ steps.plan.outputs.notes }}
+      publish: ${{ steps.mode.outputs.publish }}
+      build-version: ${{ steps.mode.outputs.build-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        uses: grethel-labs/.github/actions/release-plan@83101af701bfceec136f5d0283677486af32466d # v1
+        with:
+          first-version: 0.1.0
+      - name: Publish, or a dry run
+        id: mode
+        env:
+          RELEASE: ${{ steps.plan.outputs.release }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          REASON: ${{ steps.plan.outputs.reason }}
+        run: |
+          echo "::notice::$REASON"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$RELEASE" = true ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "build-version=$VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "build-version=0.0.0-dry" >> "$GITHUB_OUTPUT"
+          fi
+
+  image:
+    name: Image for ${{ matrix.arch }} (built, tried sealed, pushed by digest)
+    needs: plan
+    if: needs.plan.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write # push the image by digest
+    env:
+      VERSION: ${{ needs.plan.outputs.build-version }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which portal goes into the image
+        id: context
+        run: |
+          scripts/image-context.sh "$RUNNER_TEMP/stub-context" >> "$GITHUB_OUTPUT"
+          if grep -q '^portal=stub' "$GITHUB_OUTPUT"; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::The portal has no build script; a release never ships the stand-in scripts/stub-portal."
+              exit 1
+            fi
+            echo "::notice::Dry run with the stand-in scripts/stub-portal; a release would stop here."
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ steps.context.outputs.context }}
+          file: container/Dockerfile
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          load: true
+          tags: tabletop:release
+          provenance: false
+      - name: Try it sealed, as OpsTend's sandbox does
+        env:
+          PORTAL: ${{ steps.context.outputs.portal }}
+        run: |
+          if [ "$PORTAL" = stub ]; then scripts/ci-container.sh tabletop:release stub; else scripts/ci-container.sh tabletop:release; fi
+          said=$(docker image inspect tabletop:release --format '{{ index .Config.Labels "org.opencontainers.image.version" }}')
+          [ "$said" = "$VERSION" ] || { echo "::error::the image says version $said, not $VERSION"; exit 1; }
+
+      - name: Keep the dry run's image
+        if: env.PUBLISH != 'true'
+        run: docker save tabletop:release | zstd -q -T0 -o "$RUNNER_TEMP/tabletop-$VERSION-image-${{ matrix.arch }}.tar.zst"
+      - if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dry-run-image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tabletop-${{ env.VERSION }}-image-${{ matrix.arch }}.tar.zst
+          retention-days: 7
+          compression-level: 0
+
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the tried image by digest
+        if: env.PUBLISH == 'true'
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ steps.context.outputs.context }}
+          file: container/Dockerfile
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: false
+      - name: Write down the digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest: $DIGEST"; exit 1; }
+          echo "$DIGEST" > "$RUNNER_TEMP/digests/${{ matrix.arch }}"
+      - if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          retention-days: 1
+
+  manifest:
+    name: Image index, signature, SBOM, provenance, adapter
+    needs: [plan, image]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # the index and its signatures
+      id-token: write # keyless signatures and attestations
+      attestations: write # store the provenance attestation
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: One index for amd64 and arm64, tagged with the version
+        id: index
+        run: |
+          amd64=$(cat "$RUNNER_TEMP/digests/amd64")
+          arm64=$(cat "$RUNNER_TEMP/digests/arm64")
+          docker buildx imagetools create \
+            --tag "$IMAGE:$VERSION" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+            "$IMAGE@$amd64" "$IMAGE@$arm64"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{ json .Manifest }}' | jq -r .digest)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no index digest"; exit 1; }
+          platforms=$(docker buildx imagetools inspect "$IMAGE@$digest" --format '{{ json .Manifest }}' |
+            jq -r '[.manifests[].platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')
+          [ "$platforms" = "linux/amd64,linux/arm64" ] || { echo "::error::the index holds $platforms"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.index.outputs.digest }}
+        run: cosign sign --yes "$REF"
+      - name: Write the CycloneDX SBOM of the image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.index.outputs.digest }}
+          format: cyclonedx-json
+          output-file: tabletop-${{ env.VERSION }}-image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Attach the SBOM to the image
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.index.outputs.digest }}
+          SBOM: tabletop-${{ env.VERSION }}-image.cdx.json
+        run: cosign attest --yes --type cyclonedx --predicate "$SBOM" "$REF"
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+      - name: The adapter of this release names the image by digest
+        env:
+          REF: ${{ env.IMAGE }}:${{ env.VERSION }}@${{ steps.index.outputs.digest }}
+        run: scripts/release-adapter.sh "$VERSION" "$REF" < integration/opstend/adapter.yaml > opstend-adapter.yaml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files-image
+          path: |
+            tabletop-${{ env.VERSION }}-image.cdx.json
+            opstend-adapter.yaml
+          retention-days: 7
+
+  files:
+    name: Host bundle, LXC template, VM image (booted)
+    needs: plan
+    if: needs.plan.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.plan.outputs.build-version }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: The host bundle
+        run: |
+          scripts/bundle.sh "$VERSION" "$RUNNER_TEMP/out"
+          portal=$(tar -xzOf "$RUNNER_TEMP/out/tabletop-$VERSION.tar.gz" "tabletop-$VERSION/BUNDLE-PORTAL")
+          if [ "$portal" != real ]; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::The bundle holds the stand-in portal; a release never ships it."
+              exit 1
+            fi
+            echo "::notice::Dry run with the stand-in scripts/stub-portal; a release would stop here."
+          fi
+      - name: LXC template
+        run: scripts/build-lxc.sh "$RUNNER_TEMP/out/tabletop-$VERSION.tar.gz" "$RUNNER_TEMP/out"
+      - name: Tools for the VM image
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            libguestfs-tools qemu-system-x86 qemu-utils genisoimage
+          # libguestfs reads the host's kernel; Ubuntu keeps it readable by root only.
+          sudo chmod 0644 /boot/vmlinuz-*
+          if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+      - name: VM image
+        run: sudo scripts/build-vm.sh "$RUNNER_TEMP/out/tabletop-$VERSION.tar.gz" "$RUNNER_TEMP/out"
+      - name: Boot this VM image with cloud-init settings and wait for /healthz
+        run: sudo scripts/ci-vm.sh "$RUNNER_TEMP/out/tabletop-$VERSION-vm-amd64.qcow2"
+      - name: The files
+        run: |
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/out"/*
+          ls -l "$RUNNER_TEMP/out"
+          for f in "tabletop-$VERSION.tar.gz" "tabletop-$VERSION-lxc-amd64.tar.zst" "tabletop-$VERSION-vm-amd64.qcow2"; do
+            [ -s "$RUNNER_TEMP/out/$f" ] || { echo "::error::$f is missing"; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.PUBLISH == 'true' && 'release-files-host' || 'dry-run-files' }}
+          path: |
+            ${{ runner.temp }}/out/tabletop-${{ env.VERSION }}.tar.gz
+            ${{ runner.temp }}/out/tabletop-${{ env.VERSION }}-lxc-amd64.tar.zst
+            ${{ runner.temp }}/out/tabletop-${{ env.VERSION }}-vm-amd64.qcow2
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    needs: [plan, manifest, files]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the release and its tags
+      id-token: write # Sigstore keyless signing
+      attestations: write # build provenance of the attached files
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-files-*
+          path: release-files
+          merge-multiple: true
+      - name: Release notes with the image
+        env:
+          NOTES: ${{ needs.plan.outputs.notes }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DIGEST: ${{ needs.manifest.outputs.digest }}
+        run: |
+          ls -l release-files
+          {
+            printf '%s\n\n' "$NOTES"
+            echo "## Image"
+            echo
+            echo '```'
+            echo "$IMAGE:$VERSION@$DIGEST"
+            echo '```'
+            echo
+            echo "Built for linux/amd64 and linux/arm64, each tried sealed before it was pushed."
+            echo "Check the signature with:"
+            echo
+            echo '```'
+            echo "cosign verify $IMAGE:$VERSION@$DIGEST \\"
+            echo "  --certificate-identity https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/main \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+            echo
+            echo "## Files"
+            echo
+            echo "- \`opstend-adapter.yaml\`: the OpsTend adapter of this release; it names the image above by digest."
+            echo "- \`tabletop-$VERSION.tar.gz\`: the host bundle; \`bin/service apply\` installs it on Debian 13 (docs/install-host.md)."
+            echo "- \`tabletop-$VERSION-lxc-amd64.tar.zst\`: a Proxmox LXC template with this release installed and no settings."
+            echo "- \`tabletop-$VERSION-vm-amd64.qcow2\`: a Debian 13 cloud VM image with this release installed and no settings; booted in CI's QEMU, not on Proxmox."
+            echo "- \`tabletop-$VERSION-image.cdx.json\`: the CycloneDX SBOM of the linux/amd64 image."
+            echo
+            echo "No Foundry VTT file and no license is in any of them; the portal downloads Foundry with the owner's account."
+          } > "$RUNNER_TEMP/notes.md"
+      - uses: grethel-labs/.github/actions/release-publish@83101af701bfceec136f5d0283677486af32466d # v1
+        with:
+          version: ${{ needs.plan.outputs.version }}
+          tag: ${{ needs.plan.outputs.tag }}
+          major-tag: ${{ needs.plan.outputs.major-tag }}
+          # tabletop's 0.x releases are releases, not pre-releases: OpsTend's discovery
+          # reads only the latest release (coordinator, Q5).
+          prerelease: "false"
+          notes-file: ${{ runner.temp }}/notes.md
+          files: |
+            release-files/opstend-adapter.yaml
+            release-files/*.cdx.json
+            release-files/*.tar.gz
+            release-files/*.tar.zst
+            release-files/*.qcow2
+          title: tabletop ${{ needs.plan.outputs.version }}
