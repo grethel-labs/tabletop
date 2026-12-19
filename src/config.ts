@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 export class ConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -31,6 +33,8 @@ export interface Config {
   group: string;
   publicUrl: string;
   ldap?: LdapConfig;
+  ldapSource?: "tabletop" | "opstend";
+  signIn: ("ldap" | "oidc")[];
   oidc?: OidcConfig;
   adminPassword: string;
   portalKey: string;
@@ -47,10 +51,23 @@ const DND5E = {
 
 const MIN_SECRET = 16;
 
-// Messages name the setting (lower-case, without the TABLETOP_ prefix), never its value.
-export function loadConfig(env: NodeJS.ProcessEnv): Config {
+const LDAP_NAMES = ["url", "bind_dn", "bind_password", "user_base", "group_base", "ca"];
+const OPSTEND_NAMES = ["URL", "BIND_DN", "TOKEN", "CA_FILE", "BASE_DN"];
+const PEM_MARK = "-----BEGIN CERTIFICATE-----";
+
+// Messages name the setting, never its value: ldap_* and the others lower-case without the
+// TABLETOP_ prefix, OPSTEND_DIRECTORY_* by their full variable name.
+export function loadConfig(
+  env: NodeJS.ProcessEnv,
+  readFile: (path: string) => string = (p) => readFileSync(p, "utf8"),
+): Config {
+  const problems: string[] = [];
   const get = (name: string): string | undefined => {
     const v = env[`TABLETOP_${name.toUpperCase()}`]?.trim();
+    return v ? v : undefined;
+  };
+  const opstend = (name: string): string | undefined => {
+    const v = env[`OPSTEND_DIRECTORY_${name}`]?.trim();
     return v ? v : undefined;
   };
   const list = (name: string): string[] =>
@@ -60,12 +77,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (raw === undefined) return fallback;
     const n = Number(raw);
     if (!/^\d+$/.test(raw) || n < min || n > max) {
-      throw new ConfigError(`${name} must be a whole number from ${min} to ${max}`);
+      problems.push(`${name} must be a whole number from ${min} to ${max}`);
+      return fallback;
     }
     return n;
   };
-
-  const problems: string[] = [];
   const secret = (name: string): string => {
     const v = get(name);
     if (v === undefined) problems.push(`${name} is required`);
@@ -84,13 +100,66 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     return Object.fromEntries(names.map((n) => [n, get(`${prefix}_${n}`)!]));
   };
 
-  const l = group("ldap", ["url", "bind_dn", "bind_password", "user_base", "group_base"]);
-  const o = group("oidc", ["issuer", "client_id", "client_secret"]);
-  const ldapPartial = ["url", "bind_dn", "bind_password", "user_base", "group_base"].some((n) => get(`ldap_${n}`));
-  const oidcPartial = ["issuer", "client_id", "client_secret"].some((n) => get(`oidc_${n}`));
-  if (!ldapPartial && !oidcPartial) {
-    problems.push("set ldap_url or oidc_issuer (with their other settings): the portal needs a sign-in method besides the admin");
+  // Reads a PEM certificate from text or a file; `label` names the setting in messages.
+  const pem = (label: string, text: string | undefined, path: string | undefined): string | undefined => {
+    let content = text;
+    if (content === undefined && path !== undefined) {
+      try {
+        content = readFile(path);
+      } catch {
+        problems.push(`${label} cannot be read`);
+        return undefined;
+      }
+    }
+    if (content === undefined || !content.includes(PEM_MARK)) {
+      problems.push(`${label} must hold a PEM certificate`);
+      return undefined;
+    }
+    return content;
+  };
+
+  const tabletopSet = LDAP_NAMES.some((n) => get(`ldap_${n}`) !== undefined);
+  const opstendSet = OPSTEND_NAMES.some((n) => opstend(n) !== undefined);
+  let ldap: LdapConfig | undefined;
+  let ldapSource: Config["ldapSource"];
+  if (tabletopSet && opstendSet) {
+    problems.push("ldap_* and OPSTEND_DIRECTORY_* are both set; use one");
+  } else if (tabletopSet) {
+    ldapSource = "tabletop";
+    const l = group("ldap", LDAP_NAMES.filter((n) => n !== "ca").concat("ca"));
+    if (l) {
+      if (!l.url!.startsWith("ldaps://")) problems.push("ldap_url must start with ldaps://");
+      const raw = l.ca!;
+      // PEM text is kept as given (get() trims it); anything else is a path.
+      const ca = raw.startsWith("-----BEGIN") ? pem("ldap_ca", env.TABLETOP_LDAP_CA, undefined) : pem("ldap_ca", undefined, raw);
+      if (ca) {
+        ldap = { url: l.url!, ca, bindDn: l.bind_dn!, bindPassword: l.bind_password!, userBase: l.user_base!, groupBase: l.group_base! };
+      }
+    }
+  } else if (opstendSet) {
+    ldapSource = "opstend";
+    const missing = OPSTEND_NAMES.filter((n) => opstend(n) === undefined);
+    for (const n of missing) problems.push(`OPSTEND_DIRECTORY_${n} is required when other OPSTEND_DIRECTORY settings are set`);
+    if (missing.length === 0) {
+      const url = opstend("URL")!;
+      if (!url.startsWith("ldaps://")) problems.push("OPSTEND_DIRECTORY_URL must start with ldaps://");
+      const ca = pem("OPSTEND_DIRECTORY_CA_FILE", undefined, opstend("CA_FILE"));
+      const base = opstend("BASE_DN")!;
+      if (ca) {
+        ldap = {
+          url,
+          ca,
+          bindDn: opstend("BIND_DN")!,
+          bindPassword: opstend("TOKEN")!,
+          userBase: `cn=users,cn=accounts,${base}`,
+          groupBase: `cn=groups,cn=accounts,${base}`,
+        };
+      }
+    }
   }
+
+  const o = group("oidc", ["issuer", "client_id", "client_secret"]);
+  if (o && get("public_url") === undefined) problems.push("public_url is required when OIDC is set");
 
   const port = int("port", 8080, 1, 65535);
   const membershipRefreshMinutes = int("membership_refresh_minutes", 15, 1, 1440);
@@ -108,14 +177,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     licenseKeys: list("license_keys"),
     group: get("group") ?? "tabletop",
     publicUrl: get("public_url") ?? `http://localhost:${port}`,
-    ldap: l && {
-      url: l.url!,
-      ca: get("ldap_ca") ?? "",
-      bindDn: l.bind_dn!,
-      bindPassword: l.bind_password!,
-      userBase: l.user_base!,
-      groupBase: l.group_base!,
-    },
+    ldap,
+    ldapSource,
+    signIn: [...(ldap ? (["ldap"] as const) : []), ...(o ? (["oidc"] as const) : [])],
     oidc: o && { issuer: o.issuer!, clientId: o.client_id!, clientSecret: o.client_secret! },
     adminPassword,
     portalKey,
