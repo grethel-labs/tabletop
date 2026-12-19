@@ -39,6 +39,9 @@ const COOKIES: Record<Kind, CookieSpec> = {
   oidc: { name: "tt_oidc", path: "/signin/oidc", maxAgeMs: OIDC_MS },
 };
 
+// The names of the portal's own cookies; the /play proxy never passes them on to a table.
+export const PORTAL_COOKIES: readonly string[] = Object.values(COOKIES).map((c) => c.name);
+
 export const newToken = (): string => randomBytes(24).toString("base64url");
 
 // Equal-length compare; different lengths are simply unequal.

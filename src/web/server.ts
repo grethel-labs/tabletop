@@ -10,14 +10,17 @@ import type { Config } from "../config.ts";
 import type { Layout } from "../layout.ts";
 import type { People } from "../people.ts";
 import { type AuthOps, type TableOps, TableRefused } from "../ports.ts";
+import { attachProxy } from "../proxy.ts";
 import { viewer, type Web } from "./context.ts";
 import { type Html, message, SECURITY_HEADERS } from "./html.ts";
 import { adminRoutes } from "./pages/admin.ts";
 import { campaignRoutes } from "./pages/campaign.ts";
 import { homeRoutes } from "./pages/home.ts";
+import { joinRoutes } from "./pages/join.ts";
 import { signinRoutes } from "./pages/signin.ts";
 import { Cookies, sameToken } from "./session.ts";
 import { CSS } from "./style.ts";
+import { trustOf } from "./trust.ts";
 
 export interface WebDeps {
   cfg: Config;
@@ -81,13 +84,24 @@ function makeWeb(deps: WebDeps): Web {
   };
 }
 
+// The portal's pages, and the gated proxy under /play/<n>/ on the same server.
 export function buildServer(deps: WebDeps): FastifyInstance {
+  const trusted = trustOf(deps.cfg.trustedProxies);
   const app = Fastify({
     logger: false,
-    trustProxy: deps.cfg.trustedProxies.length > 0 ? deps.cfg.trustedProxies : false,
+    trustProxy: deps.cfg.trustedProxies.length > 0 ? (address: string) => trusted(address) : false,
   });
   app.register(formbody);
   const web = makeWeb(deps);
+  const proxy = attachProxy(app.server, {
+    publicUrl: deps.cfg.publicUrl,
+    campaigns: deps.campaigns,
+    tables: deps.tables,
+    session: (header) => web.cookies.session(header),
+    trusted,
+    log: web.log,
+  });
+  app.addHook("preClose", async () => proxy.close());
 
   app.get("/healthz", async () => ({ ok: true }));
   app.get("/style.css", async (_req, reply) =>
@@ -97,6 +111,7 @@ export function buildServer(deps: WebDeps): FastifyInstance {
   signinRoutes(app, web);
   homeRoutes(app, web);
   campaignRoutes(app, web);
+  joinRoutes(app, web);
   adminRoutes(app, web);
 
   app.setNotFoundHandler((_req, reply) => web.send(reply, 404, message("Not found", "There is nothing here.")));
