@@ -40,7 +40,8 @@ done
   || fail "label org.opencontainers.image.source is not the repository"
 ok "labels source, revision and version"
 image_env=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE")
-if grep -v -E '^(PATH|NODE_ENV|TABLETOP_DATA_DIR|TABLETOP_CACHE_DIR)=' <<< "$image_env" | grep -q .; then
+extra_env=$(grep -v -E '^(PATH|NODE_ENV|TABLETOP_DATA_DIR|TABLETOP_CACHE_DIR)=|^$' <<< "$image_env" || true)
+if [ -n "$extra_env" ]; then
   fail "the image sets environment variables beyond PATH, NODE_ENV and the two folders"
 fi
 ok "no setting is baked into the image's environment"
