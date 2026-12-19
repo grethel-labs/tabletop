@@ -35,7 +35,8 @@ Plan 2's global constraints and the ledger's rulings R1–R17 hold. Added by the
 ## Contract changes after approval (coordinator, 2026-12-19; B amends design I1/I2/I5)
 
 - **C1 Sandbox start (I1).** OpsTend's sandbox runs the image with random 48-hex `license_keys`, Foundry account and `admin_password`, no `public_url`, no `OPSTEND_DIRECTORY_*`, no OIDC and no internet. The portal starts and answers `/healthz` 200 anyway. Release download, license signing and "no sign-in method besides the admin" are states (admin page and `ctl status`), never exit 2. `public_url` is required only when OIDC is configured. Exit 2 stays for malformed values: bad port or number, `ldap://` URL, both LDAP sets, unreadable or missing CA, secrets under 16 characters, an incomplete LDAP or OIDC set. Owned by Tasks A1 (config) and A3/14 (main runs release, dnd5e and license steps after the server listens, in the background, recording their state).
-- **C2 Control command (I1/I5).** `node dist/ctl.js status|unload-all` prints `{"format":1,"data":…}`; on error `{"format":1,"error":"…"}` and exit 1. It talks to the running portal over the Unix socket `<TABLETOP_DATA_DIR>/portal/ctl.sock` (mode 0600, created by main, removed on stop). `status` data: `{tables: [{n, campaign: string|null, state, license}], release: {state, …}}`; `unload-all` runs `TableManager.unloadAll()` with the audit actor `ctl`. Owned by Task A3.
+- **C2 Control command (I1/I5).** `node dist/ctl.js status|unload-all` prints `{"format":1,"data":…}`; on error `{"format":1,"error":"…"}` and exit 1. It talks to the running portal over the Unix socket `<TABLETOP_DATA_DIR>/portal/ctl.sock` (mode 0600, created by main, removed on stop). `status` data: `{tables: [{n, campaign: string|null, state, license}], release: {state, …}}`; `unload-all` runs `TableManager.unloadAll()` with the audit actor `ctl`. Owned by Task A3. OpsTend runs it as `/usr/local/bin/node /app/dist/ctl.js <cmd>` in a one-off container sharing the service's volumes and UID (1000), so `ctl.js` does not depend on the working directory: it reads `TABLETOP_DATA_DIR` (default `/data`) and connects to `<data>/portal/ctl.sock`. A missing or refusing socket gives `{"format":1,"error":"the portal is not running"}` and exit 1.
+- **C3 Memory.** The adapter's memory limit is 2560 MB (portal plus two tables); Task 13's `maxTables()` with that limit and 3 keys is 2.
 
 ## Changes to plan 2's tasks
 
@@ -71,6 +72,8 @@ Finish the cut-off fix round 1 in the working tree: `TableOptions {readyMs, stop
 - Added test: an OIDC callback with a stub `admitOidc` returning null gives the sign-in page with "not a member", and no session cookie.
 
 ### Task 13: Membership (unchanged in code)
+
+Added test (C3): with a fake `memory.max` of 2560 MiB, `maxTables()` is 2 with 3 keys.
 
 People who signed in with OIDC have the same `uid` as in the Directory, so the LDAP refresh covers them. Added test: a campaign member who only ever signed in with OIDC and left the group is set to `"removed"` by the next refresh.
 
@@ -153,7 +156,7 @@ Decision 3 is implemented by Task 10 as changed above; no separate task.
   - Without `TABLETOP_ADMIN_PASSWORD`: exit code 2, stderr names `admin_password`. With `TABLETOP_PORTAL_KEY` set to a 20-character marker and the admin password missing, stderr does not contain the marker.
   - With table 1 loaded on a stub release that ignores SIGTERM (Task 6's `stubborn`): `SIGTERM` → exit 0 within 30 s, the stub's pid gone.
   - Sandbox start (C1): random 48-hex keys and admin password, no `public_url`, no LDAP/OIDC, fake site unreachable → `/healthz` 200, the process still runs after 5 s, and `ctl status` shows the release state as failed.
-  - `ctl.test.ts`: `node dist/ctl.js status` against a running main prints `{"format":1,"data":{...}}` with table 1 `campaign: null`; `unload-all` with table 1 loaded on the fake stops it and writes an audit line with `ctl`; with no portal running it prints `{"format":1,"error":...}` and exits 1; `ctl.sock` has mode 0600 and is gone after SIGTERM; an unknown command exits 1.
+  - `ctl.test.ts` (runs `ctl.js` from another working directory, e.g. `/`): `node dist/ctl.js status` against a running main prints `{"format":1,"data":{...}}` with table 1 `campaign: null`; `unload-all` with table 1 loaded on the fake stops it and writes an audit line with `ctl`; with no portal running it prints exactly `{"format":1,"error":"the portal is not running"}` and exits 1; `ctl.sock` has mode 0600 and is gone after SIGTERM; an unknown command exits 1.
   - Data dir and cache dir under a temp root; after start and stop, nothing was written outside them (compare a snapshot of the temp root's siblings and `cwd`).
 - [ ] **Step 2: Run** `run-lxc.sh "npm test -- test/main.test.ts"`. Expected: FAIL.
 - [ ] **Step 3: Implement.** `Table`'s `stopMs` stays 15 s, so a parallel `unloadAll` fits in 30 s.
