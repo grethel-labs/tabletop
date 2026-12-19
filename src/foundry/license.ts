@@ -91,9 +91,9 @@ export async function ensureLicense(table: Table, key: string, layout: Layout, e
   return error === undefined ? { state: licenseState(table) } : { state: licenseState(table), error };
 }
 
-function redact(message: string, key: string): string {
+export function redact(message: string, key: string): string {
   let out = message;
-  for (const secret of new Set([key, key.replace(/-/g, "").trim()])) {
+  for (const secret of new Set([key, key.trim().replace(/-/g, "")])) {
     if (secret !== "") out = out.split(secret).join("[license key]");
   }
   return out;

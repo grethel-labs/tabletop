@@ -56,6 +56,8 @@ async function route(game, req, res) {
 
   req.body = req.method === "POST" ? await readBody(req) : {};
   req.originalUrl = req.url;
+  // Tests read these lines from the table's log: POST, path and field names, never values.
+  if (req.method === "POST") log("info", `fake-request POST ${sub} fields=${Object.keys(req.body ?? {}).sort().join(",")}`);
   const view = `${req.method === "HEAD" ? "GET" : req.method} ${sub}`;
   switch (view) {
     case "GET /api/status": return status(game, res);
