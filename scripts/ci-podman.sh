@@ -39,9 +39,9 @@ podman top "$P" huser user args | head -5
 # A one-off command beside the service, as OpsTend runs an action: same user namespace,
 # same volumes, read-only, no capabilities, its own entrypoint.
 oneoff=(podman run --rm --userns=container:"$P" --volumes-from "$P" --read-only --cap-drop=ALL --network=none)
-"${oneoff[@]}" '--entrypoint=["/usr/local/bin/node"]' "$IMAGE" \
-  -e 'const fs=require("node:fs"); fs.accessSync("/data", fs.constants.W_OK); console.log(process.getuid())' \
-  | grep -q -x 1000 || fail "a one-off command does not see /data writable as 1000"
+uid=$("${oneoff[@]}" '--entrypoint=["/usr/local/bin/node"]' "$IMAGE" \
+  -e 'const fs=require("node:fs"); fs.accessSync("/data", fs.constants.W_OK); console.log(process.getuid())')
+[ "$uid" = 1000 ] || fail "a one-off command does not see /data writable as 1000"
 ok "a one-off command runs as 1000 with the service's data volume"
 if "${oneoff[@]}" '--entrypoint=["/bin/sh"]' "$IMAGE" -c 'test -f /app/dist/ctl.js'; then
   "${oneoff[@]}" '--entrypoint=["/usr/local/bin/node"]' "$IMAGE" /app/dist/ctl.js status > "$WORK/status.json"

@@ -39,8 +39,8 @@ done
 [ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$IMAGE")" = https://github.com/grethel-labs/tabletop ] \
   || fail "label org.opencontainers.image.source is not the repository"
 ok "labels source, revision and version"
-if docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" \
-    | grep -v -E '^(PATH|NODE_ENV|TABLETOP_DATA_DIR|TABLETOP_CACHE_DIR)=' | grep -q .; then
+image_env=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE")
+if grep -v -E '^(PATH|NODE_ENV|TABLETOP_DATA_DIR|TABLETOP_CACHE_DIR)=' <<< "$image_env" | grep -q .; then
   fail "the image sets environment variables beyond PATH, NODE_ENV and the two folders"
 fi
 ok "no setting is baked into the image's environment"
@@ -69,10 +69,11 @@ docker run --detach --name "$P" "${SEALED[@]}" \
   --env-file "$WORK/sandbox.env" "${extra[@]}" "$IMAGE" >/dev/null
 wait_healthy docker "$P" 120
 ok "sealed, with OpsTend's sandbox settings (no public_url, no Directory, no internet): /healthz answers"
-docker logs "$P" 2>&1 | grep -q 'listening on :8080' || fail "the log does not say 'listening on :8080'"
+log=$(docker logs "$P" 2>&1)
+grep -q 'listening on :8080' <<< "$log" || fail "the log does not say 'listening on :8080'"
 ok "the log says it listens"
 while IFS='=' read -r _ value; do
-  if docker logs "$P" 2>&1 | grep -q -F "$value"; then fail "a secret value is in the log"; fi
+  if grep -q -F "$value" <<< "$log"; then fail "a secret value is in the log"; fi
 done < "$WORK/sandbox.env"
 ok "no setting value in the log"
 [ "$(docker exec "$P" id -u)" = 1000 ] || fail "the process does not run as 1000"
