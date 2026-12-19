@@ -1,0 +1,54 @@
+name: Pull request
+
+# Squash merges use the pull request's title as the commit message. The release workflow
+# computes the next version from those messages (Conventional Commits) and from the merged
+# pull request's release:* label, so both are checked here. Both checks only read the
+# event, so the plain pull_request event is enough (never pull_request_target).
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  title:
+    name: Title follows Conventional Commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            security
+            refactor
+            docs
+            test
+            build
+            ci
+            chore
+
+  release-label:
+    name: Exactly one release label
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # A merge with release:patch, release:minor or release:major releases at least that
+      # bump; release:none holds the merge back. There is no default on purpose: whoever
+      # opens the pull request decides.
+      - env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          found=$(jq -r '[.[] | select(startswith("release:"))] | join(",")' <<< "$LABELS")
+          case "$found" in
+            release:major|release:minor|release:patch|release:none)
+              echo "Release label: $found" ;;
+            *)
+              echo "::error::A pull request needs exactly one of release:major, release:minor, release:patch, release:none (found: ${found:-none})."
+              exit 1 ;;
+          esac
