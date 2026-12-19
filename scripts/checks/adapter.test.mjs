@@ -1,6 +1,7 @@
 // The OpsTend adapter against a copy of OpsTend's adapter schema and against the
 // design's interfaces I2 and I5 (docs/design-delivery.md).
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -47,7 +48,11 @@ describe("the OpsTend adapter", () => {
     assert.equal(adapter.id, "tabletop");
     assert.deepEqual(adapter.services.map((s) => s.name), ["portal"]);
     assert.deepEqual(adapter.architectures, ["amd64", "arm64"]);
-    assert.match(portal.image, /^ghcr\.io\/grethel-labs\/tabletop:unreleased$/);
+    // The placeholder until the first release, then the last released image by digest.
+    assert.match(
+      portal.image,
+      /^ghcr\.io\/grethel-labs\/tabletop(:unreleased|:\d+\.\d+\.\d+@sha256:[0-9a-f]{64})$/,
+    );
   });
 
   it("keeps data with backup and the cache without", () => {
@@ -133,5 +138,50 @@ describe("the OpsTend adapter", () => {
 
   it("uses no YAML anchors or aliases", () => {
     assert.doesNotMatch(raw, /(^|\s)[&*][A-Za-z0-9_-]+/m);
+  });
+});
+
+describe("the adapter of a release (scripts/release-adapter.sh)", () => {
+  const script = fileURLToPath(new URL("../release-adapter.sh", import.meta.url));
+  const ref = `ghcr.io/grethel-labs/tabletop:0.0.0@sha256:${"0".repeat(64)}`;
+  const run = (args, input) => spawnSync("bash", [script, ...args], { input, encoding: "utf8" });
+
+  it("names the image by digest, carries the version and still passes OpsTend's schema", () => {
+    const result = run(["0.0.0", ref], raw);
+    assert.equal(result.status, 0, result.stderr);
+    const released = parse(result.stdout);
+    assert.deepEqual(validate(released), []);
+    assert.equal(released.version, "0.0.0");
+    assert.equal(released.services[0].image, ref);
+    assert.ok(!result.stdout.includes(":unreleased"));
+  });
+
+  it("changes nothing else", () => {
+    const released = parse(run(["0.0.0", ref], raw).stdout);
+    released.version = adapter.version;
+    released.services[0].image = portal.image;
+    assert.deepEqual(released, adapter);
+  });
+
+  it("refuses an image that is not tabletop's by digest, and a version that is not X.Y.Z", () => {
+    assert.equal(run(["0.0.0", "ghcr.io/grethel-labs/tabletop:0.0.0"], raw).status, 2);
+    assert.equal(run(["0.0.0", `ghcr.io/someone/tabletop@sha256:${"0".repeat(64)}`], raw).status, 2);
+    assert.equal(run(["v0.0.0", ref], raw).status, 2);
+  });
+
+  it("also replaces the last released image, as main names it after a release", () => {
+    const once = run(["0.0.0", ref], raw).stdout;
+    const next = `ghcr.io/grethel-labs/tabletop:0.0.1@sha256:${"1".repeat(64)}`;
+    const twice = run(["0.0.1", next], once);
+    assert.equal(twice.status, 0, twice.stderr);
+    assert.equal(parse(twice.stdout).services[0].image, next);
+    assert.equal(parse(twice.stdout).version, "0.0.1");
+  });
+
+  it("fails when the image is not tabletop's or is there twice", () => {
+    const other = raw.replace("tabletop:unreleased", "other:unreleased");
+    assert.equal(run(["0.0.0", ref], other).status, 1);
+    const twice = `${raw}\n    image: ghcr.io/grethel-labs/tabletop:unreleased\n`;
+    assert.equal(run(["0.0.0", ref], twice).status, 1);
   });
 });
