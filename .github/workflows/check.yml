@@ -1,0 +1,101 @@
+name: Checks
+
+# Every pull request and every push to main. The release workflow calls this one too
+# (workflow_call), so nothing is released that did not pass it.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # In a called workflow github.workflow is the caller's name, so a release never waits
+  # for, or cancels, the push run of the same commit.
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  portal:
+    name: Portal on ${{ matrix.runner }} (types, lint, build, tests against the fake Foundry)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The image is built for both (design I1).
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Until the portal is merged, main holds only the spike and the documents.
+      - name: Is there a portal on this commit
+        id: portal
+        run: |
+          if [ -f package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No package.json on this commit; the portal checks are skipped."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.portal.outputs.present == 'true'
+        with:
+          node-version: 24.24.0
+          # No shared cache: a cache written by one pull request is not read by another.
+          package-manager-cache: false
+      - name: Node.js is the version in .nvmrc
+        if: steps.portal.outputs.present == 'true'
+        run: |
+          want=$(tr -d ' \n' < .nvmrc)
+          have=$(node --version)
+          [ "v${want#v}" = "$have" ] || { echo "::error::.nvmrc says $want, CI runs $have"; exit 1; }
+          echo "Node.js $have"
+      - run: npm ci
+        if: steps.portal.outputs.present == 'true'
+      - name: Types
+        if: steps.portal.outputs.present == 'true'
+        run: npm run check
+      - name: Lint
+        if: steps.portal.outputs.present == 'true'
+        run: npm run lint --if-present
+      - name: Build
+        if: steps.portal.outputs.present == 'true'
+        run: npm run build --if-present
+      - name: Tests (fake Foundry, no network)
+        if: steps.portal.outputs.present == 'true'
+        run: npm test
+
+  workflows:
+    name: Workflows and shell scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint (pinned and checked)
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz" \
+            -o "$archive"
+          printf '%s  %s\n' "$SHA256" "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          # Also runs shellcheck over every run: block.
+          "$RUNNER_TEMP/actionlint" -color
+      - name: shellcheck over every shell script in the repository
+        run: |
+          scripts=()
+          while IFS= read -r -d '' file; do
+            if head -n 1 "$file" | grep -Eq '^#!.*[/ ](ba|da)?sh( |$)'; then scripts+=("$file"); fi
+          done < <(git ls-files -z)
+          if [ "${#scripts[@]}" -eq 0 ]; then echo "no shell scripts yet"; exit 0; fi
+          printf '%s\n' "${scripts[@]}"
+          shellcheck --external-sources "${scripts[@]}"
