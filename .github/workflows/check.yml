@@ -116,3 +116,66 @@ jobs:
           if [ "${#scripts[@]}" -eq 0 ]; then echo "no shell scripts yet"; exit 0; fi
           printf '%s\n' "${scripts[@]}"
           shellcheck --external-sources "${scripts[@]}"
+
+  image:
+    name: Image on ${{ matrix.runner }} (sealed, sandbox settings, stop, no Foundry)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which portal goes into the image
+        id: context
+        run: |
+          scripts/image-context.sh "$RUNNER_TEMP/stub-context" >> "$GITHUB_OUTPUT"
+          if grep -q '^portal=stub' "$GITHUB_OUTPUT"; then
+            echo "::notice::The portal has no build script yet; the image holds the stand-in scripts/stub-portal."
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ steps.context.outputs.context }}
+          file: container/Dockerfile
+          build-args: |
+            VERSION=0.0.0-ci
+            REVISION=${{ github.sha }}
+          load: true
+          tags: tabletop:ci
+          provenance: false
+      - name: Try it sealed with Docker
+        env:
+          PORTAL: ${{ steps.context.outputs.portal }}
+        run: |
+          if [ "$PORTAL" = stub ]; then scripts/ci-container.sh tabletop:ci stub; else scripts/ci-container.sh tabletop:ci; fi
+
+  podman:
+    name: Image under rootless Podman, with OpsTend's options
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which portal goes into the image
+        id: context
+        run: scripts/image-context.sh "$RUNNER_TEMP/stub-context" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ steps.context.outputs.context }}
+          file: container/Dockerfile
+          build-args: |
+            VERSION=0.0.0-ci
+            REVISION=${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          tags: tabletop:ci
+          provenance: false
+      - run: |
+          podman --version
+          image=$(podman load --quiet --input "$RUNNER_TEMP/image.tar" | sed -n 's/^Loaded image: //p' | tail -1)
+          scripts/ci-podman.sh "$image"
