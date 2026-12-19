@@ -1,6 +1,16 @@
-import { Client, InvalidCredentialsError, NoSuchObjectError, type Entry } from "ldapts";
+import {
+  Client,
+  ConstraintViolationError,
+  InappropriateAuthError,
+  InsufficientAccessError,
+  InvalidCredentialsError,
+  NoSuchObjectError,
+  UnwillingToPerformError,
+  type Entry,
+} from "ldapts";
 import type { LdapConfig } from "../config.ts";
 import type { Person } from "../rules.ts";
+import { isReservedUid } from "./admin.ts";
 
 // The directory could not answer: unreachable, TLS refused, service bind rejected or a base
 // missing. Callers must not read it as "no" (nobody is removed, nobody is admitted).
@@ -13,9 +23,31 @@ export class LdapUnavailable extends Error {
 
 const TIMEOUT_MS = 5000;
 
+// A failed bind as the person that means "this person may not sign in": a wrong password, or
+// FreeIPA's lock (53 "Account inactivated") and lockout (19 "Too many failed logins"). Anything
+// else (connection, TLS, timeout, busy, unavailable) is the directory failing, not a refusal.
+export function isUserRefusal(e: unknown): boolean {
+  return (
+    e instanceof InvalidCredentialsError ||
+    e instanceof UnwillingToPerformError ||
+    e instanceof ConstraintViolationError ||
+    e instanceof InappropriateAuthError ||
+    e instanceof InsufficientAccessError
+  );
+}
+
 // RFC 4515 escaping of a value placed in a search filter.
 export function escapeFilter(value: string): string {
   return value.replace(/[\\*()\0]/g, (c) => "\\" + c.charCodeAt(0).toString(16).padStart(2, "0"));
+}
+
+// RFC 4514 escaping of a value used as an RDN value.
+function escapeRdn(value: string): string {
+  return value
+    .replace(/[\\,+"<>;=]/g, (c) => "\\" + c)
+    .replace(/^[ #]/, (c) => "\\" + c)
+    .replace(/ $/, "\\ ")
+    .replace(/\0/g, "\\00");
 }
 
 const first = (v: unknown): string | undefined => {
@@ -25,8 +57,8 @@ const first = (v: unknown): string | undefined => {
 
 function personOf(e: Entry): Person | undefined {
   const uid = first(e.uid);
-  if (uid === undefined) return undefined;
-  return { uid, name: first(e.displayName) ?? first(e.cn) ?? uid, admin: false };
+  if (uid === undefined || isReservedUid(uid)) return undefined;
+  return { uid, name: first(e.cn) ?? uid, admin: false };
 }
 
 function open(cfg: LdapConfig): Client {
@@ -66,33 +98,52 @@ async function findUser(c: Client, cfg: LdapConfig, uid: string): Promise<Entry 
   const { searchEntries } = await c.search(cfg.userBase, {
     scope: "sub",
     filter: `(uid=${escapeFilter(uid)})`,
-    attributes: ["uid", "cn", "displayName"],
+    attributes: ["uid", "cn"],
     sizeLimit: 2,
   });
   return searchEntries.length === 1 ? searchEntries[0] : undefined;
 }
 
-// The group entry's `member` values are the direct members; nested groups are not followed.
-// The server compares the DN, so case and spacing differences do not matter.
-async function isMemberOf(c: Client, cfg: LdapConfig, group: string, dn: string): Promise<boolean> {
-  const { searchEntries } = await c.search(cfg.groupBase, {
-    scope: "sub",
-    filter: `(&(cn=${escapeFilter(group)})(member=${escapeFilter(dn)}))`,
-    attributes: ["cn"],
-    sizeLimit: 1,
-  });
-  return searchEntries.length > 0;
+const groupDn = (cfg: LdapConfig, group: string): string => `cn=${escapeRdn(group)},${cfg.groupBase}`;
+
+// Reads the group at its exact DN (`cn=<group>,<groupBase>`); the entry's `member` values are
+// the direct members, nested groups are not followed. undefined: no such group.
+async function readGroup(c: Client, cfg: LdapConfig, group: string): Promise<Entry | undefined> {
+  try {
+    const { searchEntries } = await c.search(groupDn(cfg, group), { scope: "base", attributes: ["cn", "member"] });
+    return searchEntries[0];
+  } catch (e) {
+    if (e instanceof NoSuchObjectError) return undefined;
+    throw e;
+  }
 }
 
-// null: not a member, unknown, locked or a wrong password. Throws LdapUnavailable when the
-// directory cannot answer.
+// Membership is decided by the server comparing DNs, so case and spacing do not matter.
+// A group that does not exist refuses everybody; the log line tells it from a plain "no".
+async function isMemberOf(c: Client, cfg: LdapConfig, group: string, dn: string): Promise<boolean> {
+  try {
+    const { searchEntries } = await c.search(groupDn(cfg, group), {
+      scope: "base",
+      filter: `(member=${escapeFilter(dn)})`,
+      attributes: ["cn"],
+    });
+    return searchEntries.length > 0;
+  } catch (e) {
+    if (!(e instanceof NoSuchObjectError)) throw e;
+    console.warn("ldap: the sign-in group was not found, refusing everybody");
+    return false;
+  }
+}
+
+// null: not a member, unknown, locked, reserved or a wrong password. Throws LdapUnavailable
+// when the directory cannot answer.
 export async function ldapSignIn(
   cfg: LdapConfig,
   group: string,
   uid: string,
   password: string,
 ): Promise<Person | null> {
-  if (uid === "" || password === "") return null;
+  if (uid === "" || password === "" || isReservedUid(uid)) return null;
   const found = await asService(cfg, async (c) => {
     const entry = await findUser(c, cfg, uid);
     return entry ? { entry, member: await isMemberOf(c, cfg, group, entry.dn) } : undefined;
@@ -103,7 +154,7 @@ export async function ldapSignIn(
   try {
     await user.bind(found.entry.dn, password);
   } catch (e) {
-    if (e instanceof InvalidCredentialsError) return null;
+    if (isUserRefusal(e)) return null;
     throw new LdapUnavailable(`the directory failed: ${e instanceof Error ? e.name : "error"}`, { cause: e });
   } finally {
     await close(user);
@@ -112,39 +163,29 @@ export async function ldapSignIn(
 }
 
 export async function ldapIsMember(cfg: LdapConfig, group: string, uid: string): Promise<boolean> {
-  if (uid === "") return false;
+  if (uid === "" || isReservedUid(uid)) return false;
   return asService(cfg, async (c) => {
     const entry = await findUser(c, cfg, uid);
     return entry ? isMemberOf(c, cfg, group, entry.dn) : false;
   });
 }
 
-// Direct members of the group that are people under userBase. A missing group throws: an
-// empty list would read as "everybody left".
+// Direct members of the group that are people (entries with a uid), reserved uids left out.
+// A missing group throws: an empty list would read as "everybody left".
 export async function ldapMembers(cfg: LdapConfig, group: string): Promise<Person[]> {
   return asService(cfg, async (c) => {
-    const { searchEntries } = await c.search(cfg.groupBase, {
-      scope: "sub",
-      filter: `(cn=${escapeFilter(group)})`,
-      attributes: ["member"],
-      sizeLimit: 1,
-    });
-    if (searchEntries.length === 0) throw new LdapUnavailable("the group was not found");
-    const raw = searchEntries[0]!.member;
-    const base = cfg.userBase.toLowerCase();
-    const dns = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw])
-      .map(String)
-      .filter((dn) => dn.toLowerCase().endsWith(base));
+    const entry = await readGroup(c, cfg, group);
+    if (!entry) throw new LdapUnavailable("the group was not found");
+    const raw = entry.member;
+    const dns = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map(String);
     const people = await Promise.all(
       dns.map(async (dn) => {
         try {
-          const { searchEntries: e } = await c.search(dn, {
-            scope: "base",
-            attributes: ["uid", "cn", "displayName"],
-          });
-          return e[0] ? personOf(e[0]) : undefined;
+          const { searchEntries } = await c.search(dn, { scope: "base", attributes: ["uid", "cn"] });
+          return searchEntries[0] ? personOf(searchEntries[0]) : undefined;
         } catch (err) {
-          if (err instanceof NoSuchObjectError) return undefined;
+          // A member that is not readable or not there (a nested group, a stale DN) is not a person.
+          if (err instanceof NoSuchObjectError || err instanceof InsufficientAccessError) return undefined;
           throw err;
         }
       }),

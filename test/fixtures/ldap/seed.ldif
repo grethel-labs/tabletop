@@ -55,6 +55,15 @@ sn: Cooper
 mail: carol@example.test
 userPassword: carol-test-password
 
+# FreeIPA ships a person `admin`; it collides with the emergency admin.
+dn: uid=admin,cn=users,cn=accounts,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: admin
+cn: IPA Admin
+sn: Admin
+mail: admin@example.test
+userPassword: admin-ldap-test-password
+
 # Locked: no userPassword, so no bind can succeed.
 dn: uid=dave,cn=users,cn=accounts,dc=example,dc=test
 objectClass: inetOrgPerson
@@ -68,6 +77,7 @@ objectClass: groupOfNames
 cn: tabletop
 member: uid=alice,cn=users,cn=accounts,dc=example,dc=test
 member: uid=bob,cn=users,cn=accounts,dc=example,dc=test
+member: uid=admin,cn=users,cn=accounts,dc=example,dc=test
 
 dn: cn=other,cn=groups,cn=accounts,dc=example,dc=test
 objectClass: groupOfNames

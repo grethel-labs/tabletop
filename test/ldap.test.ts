@@ -1,9 +1,13 @@
 // LDAP sign-in and the emergency admin, against a throwaway slapd in the FreeIPA layout.
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import {
+  BusyError, ConstraintViolationError, InappropriateAuthError, InsufficientAccessError,
+  InvalidCredentialsError, UnavailableError, UnwillingToPerformError, Client,
+} from "ldapts";
 import type { LdapConfig } from "../src/config.ts";
-import { adminSignIn } from "../src/auth/admin.ts";
-import { escapeFilter, ldapIsMember, ldapMembers, ldapSignIn, LdapUnavailable } from "../src/auth/ldap.ts";
+import { adminSignIn, RESERVED_UIDS } from "../src/auth/admin.ts";
+import { escapeFilter, isUserRefusal, ldapIsMember, ldapMembers, ldapSignIn, LdapUnavailable } from "../src/auth/ldap.ts";
 import { RateLimit } from "../src/auth/ratelimit.ts";
 import { findSlapd, startLdap, type LdapFixture } from "./fixtures/ldap/slapd.ts";
 
@@ -97,12 +101,66 @@ describe("LDAP", { skip }, () => {
 
   test("with the directory stopped, every call throws LdapUnavailable", async () => {
     const second = await startLdap();
-    const down: LdapConfig = { url: second.url, ca: second.ca, bindDn: second.bindDn, bindPassword: second.bindPassword, userBase: second.userBase, groupBase: second.groupBase };
-    assert.ok(await ldapSignIn(down, "tabletop", "alice", "alice-test-password"));
-    await second.stop();
-    await assert.rejects(ldapSignIn(down, "tabletop", "alice", "alice-test-password"), LdapUnavailable);
-    await assert.rejects(ldapMembers(down, "tabletop"), LdapUnavailable);
-    await assert.rejects(ldapIsMember(down, "tabletop", "alice"), LdapUnavailable);
+    try {
+      const down: LdapConfig = { url: second.url, ca: second.ca, bindDn: second.bindDn, bindPassword: second.bindPassword, userBase: second.userBase, groupBase: second.groupBase };
+      assert.ok(await ldapSignIn(down, "tabletop", "alice", "alice-test-password"));
+      await second.stop();
+      await assert.rejects(ldapSignIn(down, "tabletop", "alice", "alice-test-password"), LdapUnavailable);
+      await assert.rejects(ldapMembers(down, "tabletop"), LdapUnavailable);
+      await assert.rejects(ldapIsMember(down, "tabletop", "alice"), LdapUnavailable);
+    } finally {
+      await second.stop();
+    }
+  });
+
+  test("userBase written with spaces after the commas still finds the members", async () => {
+    const spaced = { ...cfg, userBase: cfg.userBase.replaceAll(",", ", "), groupBase: cfg.groupBase.replaceAll(",", ", ") };
+    assert.deepEqual((await ldapMembers(spaced, "tabletop")).map((p) => p.uid).sort(), ["alice", "bob"]);
+    assert.ok(await ldapSignIn(spaced, "tabletop", "alice", "alice-test-password"));
+    assert.equal(await ldapIsMember(spaced, "tabletop", "bob"), true);
+  });
+
+  test("reserved uids are never admitted: admin is in the group but refused", async () => {
+    assert.deepEqual([...RESERVED_UIDS].sort(), ["admin", "tabletop-portal"]);
+    assert.equal(await ldapSignIn(cfg, "tabletop", "admin", "admin-ldap-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, "tabletop", "ADMIN", "admin-ldap-test-password"), null);
+    assert.equal(await ldapIsMember(cfg, "tabletop", "admin"), false);
+    assert.equal(await ldapIsMember(cfg, "tabletop", "tabletop-portal"), false);
+    assert.ok(!(await ldapMembers(cfg, "tabletop")).some((p) => p.uid === "admin"));
+  });
+
+  test("the reader sees only its scope: people's sn and passwords are hidden", async () => {
+    const c = new Client({ url: fx.url, tlsOptions: { ca: fx.ca } });
+    try {
+      await c.bind(fx.bindDn, fx.bindPassword);
+      const { searchEntries } = await c.search(fx.userBase, { filter: "(uid=alice)", attributes: ["uid", "sn", "userPassword"] });
+      assert.equal(searchEntries[0]?.uid, "alice");
+      const hidden = (v: unknown): boolean => v === undefined || (Array.isArray(v) && v.length === 0);
+      assert.ok(hidden(searchEntries[0]?.sn), "sn is outside the read scope");
+      assert.ok(hidden(searchEntries[0]?.userPassword), "passwords are never readable");
+    } finally {
+      await c.unbind();
+    }
+  });
+
+  test("a missing group refuses sign-in and membership, and ldapMembers throws", async () => {
+    assert.equal(await ldapSignIn(cfg, "missing", "alice", "alice-test-password"), null);
+    assert.equal(await ldapIsMember(cfg, "missing", "alice"), false);
+    await assert.rejects(ldapMembers(cfg, "missing"), LdapUnavailable);
+  });
+});
+
+describe("what a failed user bind means", () => {
+  test("locked, lockout and policy refusals are refusals", () => {
+    for (const e of [new InvalidCredentialsError("x"), new UnwillingToPerformError("Account inactivated"),
+      new ConstraintViolationError("Too many failed logins"), new InappropriateAuthError("x"), new InsufficientAccessError("x")]) {
+      assert.equal(isUserRefusal(e), true, e.name);
+    }
+  });
+  test("outages are not refusals", () => {
+    for (const e of [new BusyError("x"), new UnavailableError("x"), new Error("connect ECONNREFUSED"), "boom", undefined]) {
+      assert.equal(isUserRefusal(e), false);
+    }
   });
 });
 
@@ -122,36 +180,40 @@ describe("emergency admin", () => {
 });
 
 describe("RateLimit", () => {
-  test("refuses after ten failures within five minutes", () => {
-    let t = 0;
-    const rl = new RateLimit(10, 300_000, () => t);
-    for (let i = 0; i < 10; i++) {
-      assert.equal(rl.allowed("alice", `10.0.0.${i}`), true, `attempt ${i + 1}`);
-      rl.fail("alice", `10.0.0.${i}`);
-    }
-    assert.equal(rl.allowed("alice", "10.9.9.9"), false, "eleventh attempt, by uid");
-    assert.equal(rl.allowed("bob", "10.9.9.9"), true);
+  test("eleven attempts started before any result: the eleventh is refused", () => {
+    const rl = new RateLimit(10, 300_000, () => 0);
+    for (let i = 0; i < 10; i++) assert.equal(rl.begin("alice", `10.0.0.${i}`), true, `attempt ${i + 1}`);
+    assert.equal(rl.begin("alice", "10.9.9.9"), false, "eleventh, by uid");
+    assert.equal(rl.begin("bob", "10.9.9.9"), true);
   });
 
   test("keys by address too", () => {
     const rl = new RateLimit(3, 1000, () => 0);
-    for (const u of ["a", "b", "c"]) rl.fail(u, "1.2.3.4");
-    assert.equal(rl.allowed("d", "1.2.3.4"), false);
-    assert.equal(rl.allowed("d", "5.6.7.8"), true);
+    for (const u of ["a", "b", "c"]) assert.equal(rl.begin(u, "1.2.3.4"), true);
+    assert.equal(rl.begin("d", "1.2.3.4"), false);
+    assert.equal(rl.begin("d", "5.6.7.8"), true);
   });
 
-  test("failures age out and a success clears the uid", () => {
+  test("attempts age out and a success clears the uid", () => {
     let t = 0;
     const rl = new RateLimit(2, 1000, () => t);
-    rl.fail("a", "x");
-    rl.fail("a", "x");
-    assert.equal(rl.allowed("a", "y"), false);
+    rl.begin("a", "x");
+    rl.begin("a", "x");
+    assert.equal(rl.begin("a", "y"), false);
     t = 1001;
-    assert.equal(rl.allowed("a", "x"), true);
-    rl.fail("a", "x");
-    rl.fail("a", "x");
-    rl.succeed("a");
-    assert.equal(rl.allowed("a", "y"), true);
-    assert.equal(rl.allowed("b", "x"), false, "the address count stays");
+    assert.equal(rl.begin("a", "x"), true);
+    rl.succeed("a", "x");
+    assert.equal(rl.begin("a", "x"), true);
+    assert.equal(rl.begin("a", "x"), true);
+    assert.equal(rl.begin("a", "x"), false);
+  });
+
+  test("expired keys are swept", () => {
+    let t = 0;
+    const rl = new RateLimit(1, 1000, () => t);
+    for (let i = 0; i < 20_000; i++) rl.begin(`u${i}`, `a${i}`);
+    t = 5000;
+    rl.begin("late", "late");
+    assert.ok(rl.size() <= 4, `size ${rl.size()}`);
   });
 });

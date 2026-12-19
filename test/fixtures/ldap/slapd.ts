@@ -108,16 +108,21 @@ export async function startLdap(): Promise<LdapFixture> {
       "maxsize 10485760",
       // Passwords are used to bind only; the reader sees people and groups, nobody else sees anything.
       `access to attrs=userPassword by anonymous auth by * none`,
-      `access to dn.subtree="cn=users,cn=accounts,${BASE}" by dn.exact="${rdn}" read by * none`,
-      `access to dn.subtree="cn=groups,cn=accounts,${BASE}" by dn.exact="${rdn}" read by * none`,
+      // The OpsTend read scope: people (entry, objectClass, uid, cn, mail) and groups (entry, objectClass, cn, member).
+      `access to dn.subtree="cn=users,cn=accounts,${BASE}" attrs=entry,objectClass,uid,cn,mail by dn.exact="${rdn}" read by * none`,
+      `access to dn.subtree="cn=groups,cn=accounts,${BASE}" attrs=entry,objectClass,cn,member by dn.exact="${rdn}" read by * none`,
       `access to * by * none`,
       "",
     ].join("\n"));
     execFileSync(resolve(dirname(slapd), "slapadd"), ["-f", conf, "-l", resolve(HERE, "seed.ldif")], { stdio: "pipe" });
 
     const port = await freePort();
-    const proc = spawn(slapd, ["-f", conf, "-h", `ldaps://127.0.0.1:${port}`, "-d", "0"], { stdio: "ignore" });
+    const proc = spawn(slapd, ["-f", conf, "-h", `ldaps://127.0.0.1:${port}`, "-d", "0"], { stdio: ["ignore", "ignore", "pipe"] });
     child = proc;
+    let errTail = "";
+    proc.stderr?.on("data", (d: Buffer) => {
+      errTail = (errTail + d.toString()).slice(-2000);
+    });
     const exited = new Promise<void>((ok) => proc.once("exit", () => ok()));
     const killNow = (): void => void proc.kill("SIGKILL");
     process.once("exit", killNow);
@@ -134,7 +139,7 @@ export async function startLdap(): Promise<LdapFixture> {
     };
 
     for (let i = 0; i < 100; i++) {
-      if (proc.exitCode !== null) throw new Error("slapd exited at start");
+      if (proc.exitCode !== null) throw new Error(`slapd exited at start: ${errTail.trim().slice(-600)}`);
       if (await reachable(port)) {
         return {
           url: `ldaps://127.0.0.1:${port}`,
@@ -150,7 +155,7 @@ export async function startLdap(): Promise<LdapFixture> {
       await new Promise((r) => setTimeout(r, 50));
     }
     await stop();
-    throw new Error("slapd did not start listening");
+    throw new Error(`slapd did not start listening: ${errTail.trim().slice(-600)}`);
   } catch (e) {
     if (child && child.exitCode === null) child.kill("SIGKILL");
     cleanup();

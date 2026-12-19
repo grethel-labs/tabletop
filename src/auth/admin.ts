@@ -4,6 +4,11 @@ import type { Person } from "../rules.ts";
 
 const ADMIN_UID = "admin";
 
+// Directory people with these uids are never admitted: the emergency admin and the portal's own
+// Foundry user would collide with them (FreeIPA ships a person `admin`).
+export const RESERVED_UIDS: readonly string[] = ["admin", "tabletop-portal"];
+export const isReservedUid = (uid: string): boolean => RESERVED_UIDS.includes(uid.toLowerCase());
+
 const digest = (s: string): Buffer => createHash("sha256").update(s).digest();
 
 // Both values are hashed to equal length and compared in constant time; both comparisons
