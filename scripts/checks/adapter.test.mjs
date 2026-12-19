@@ -63,7 +63,7 @@ describe("the OpsTend adapter", () => {
   });
 
   it("has the settings of I2 under their environment names", () => {
-    assert.deepEqual([...settings.keys()].sort(), [...I2].sort());
+    assert.deepEqual([...settings.keys()].toSorted(), I2.toSorted());
     for (const [name, s] of settings) assert.equal(s.env, `TABLETOP_${name.toUpperCase()}`, name);
   });
 
@@ -92,7 +92,7 @@ describe("the OpsTend adapter", () => {
 
   it("reaches only the Foundry and GitHub hosts, never the local network", () => {
     assert.equal(adapter.network.egress, "allowlist");
-    assert.deepEqual([...adapter.network.egress_hosts].sort(), [...EGRESS].sort());
+    assert.deepEqual(adapter.network.egress_hosts.toSorted(), EGRESS.toSorted());
     assert.equal(adapter.network.lan, undefined);
   });
 
