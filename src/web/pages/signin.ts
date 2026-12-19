@@ -5,10 +5,9 @@ import { LdapUnavailable } from "../../auth/ldap.ts";
 import { OidcRefused, OidcUnavailable } from "../../auth/oidc.ts";
 import type { Person } from "../../rules.ts";
 import { document, html, type Html } from "../html.ts";
-import type { Web } from "../server.ts";
+import { DIRECTORY_DOWN, type Web } from "../context.ts";
 import { newToken, sameToken } from "../session.ts";
 
-export const DIRECTORY_DOWN = "The directory cannot be reached; try again later.";
 const PROVIDER_DOWN = "The sign-in provider cannot be reached; try again later.";
 const MAX_UID = 256;
 
@@ -50,8 +49,15 @@ function formOk(web: Web, req: FastifyRequest): boolean {
   return saved !== undefined && sent !== undefined && sameToken(sent, saved.csrf);
 }
 
+// people.json only feeds the member picker and display names: a damaged file never blocks a sign-in.
 function finish(web: Web, reply: FastifyReply, p: Person, how: string): FastifyReply {
-  if (!p.admin) web.people.record(p, new Date(web.clock()));
+  if (!p.admin) {
+    try {
+      web.people.record(p, new Date(web.clock()));
+    } catch (e) {
+      web.log(`people: people.json cannot be written: ${e instanceof Error ? e.name : "error"}`);
+    }
+  }
   web.log(`signin: ${how}: ${p.uid} signed in`);
   reply.header("set-cookie", web.cookies.issueSession(p));
   return reply.redirect("/", 303);
@@ -94,7 +100,7 @@ export function signinRoutes(app: FastifyInstance, web: Web): void {
 
   app.post("/signin/admin", async (req, reply) => {
     if (!formOk(web, req)) return show(web, req, reply, 403, expired);
-    if (!web.rate.begin("admin", req.ip)) {
+    if (!web.adminRate.begin(req.ip, req.ip)) {
       web.log("signin: admin: too many attempts, refused");
       return show(web, req, reply, 429, "Too many attempts. Wait a few minutes and try again.");
     }
@@ -103,7 +109,7 @@ export function signinRoutes(app: FastifyInstance, web: Web): void {
       web.log("signin: admin: refused");
       return show(web, req, reply, 401, "Wrong admin password.");
     }
-    web.rate.succeed("admin", req.ip);
+    web.adminRate.succeed(req.ip, req.ip);
     return finish(web, reply, p, "admin");
   });
 
@@ -161,7 +167,12 @@ export function signinRoutes(app: FastifyInstance, web: Web): void {
     return finish(web, reply, p, "oidc");
   });
 
+  // Without a live session there is nothing to protect: clear the cookie and go to the sign-in page.
   app.post("/signout", async (req, reply) => {
+    if (!web.session(req)) {
+      reply.header("set-cookie", web.cookies.clear("session"));
+      return reply.redirect("/signin", 303);
+    }
     const s = web.posting(req, reply);
     if (!s) return reply;
     web.log(`signout: ${s.uid}`);

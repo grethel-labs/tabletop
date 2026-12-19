@@ -3,9 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { Campaign } from "../../campaigns.ts";
 import { canSee, canUnload, type Person, type TableView } from "../../rules.ts";
 import { csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
-import { personOf, viewer, type Web } from "../server.ts";
-
-export const ROLE_NAMES: Record<string, string> = { gm: "Game master", player: "Player" };
+import { personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
 
 function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Html {
   const role = Object.hasOwn(c.members, p.uid) ? ROLE_NAMES[c.members[p.uid]!] : undefined;

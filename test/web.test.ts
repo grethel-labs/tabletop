@@ -2,7 +2,7 @@
 // provider and the table manager are stubs; nothing here opens a network connection.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -125,9 +125,9 @@ async function signInForm(app: FastifyInstance): Promise<Agent> {
   return { cookie: cookiePair(res, "tt_form"), csrf: csrfOf(res.body) };
 }
 
-async function postSignIn(app: FastifyInstance, path: string, fields: Record<string, string>): Promise<LightMyRequestResponse> {
+async function postSignIn(app: FastifyInstance, path: string, fields: Record<string, string>, remoteAddress = "127.0.0.1"): Promise<LightMyRequestResponse> {
   const f = await signInForm(app);
-  return app.inject({ method: "POST", url: path, headers: { cookie: f.cookie, "content-type": FORM }, payload: form({ csrf: f.csrf, ...fields }) });
+  return app.inject({ method: "POST", url: path, remoteAddress, headers: { cookie: f.cookie, "content-type": FORM }, payload: form({ csrf: f.csrf, ...fields }) });
 }
 
 async function agentFrom(app: FastifyInstance, res: LightMyRequestResponse): Promise<Agent> {
@@ -367,6 +367,92 @@ test("the eleventh wrong admin password gives 429", async () => {
   assert.equal((await postSignIn(app, "/signin/admin", { password: ADMIN_PASSWORD })).statusCode, 429);
 });
 
+test("the admin sign-in is limited per address only: ten failures from A do not lock out B", async () => {
+  const { app } = setup();
+  const A = "203.0.113.7";
+  const B = "198.51.100.9";
+  for (let i = 0; i < 10; i++) assert.equal((await postSignIn(app, "/signin/admin", { password: "nope" }, A)).statusCode, 401);
+  assert.equal((await postSignIn(app, "/signin/admin", { password: ADMIN_PASSWORD }, B)).statusCode, 303);
+  assert.equal((await postSignIn(app, "/signin/admin", { password: ADMIN_PASSWORD }, A)).statusCode, 429);
+});
+
+test("the client address comes from X-Forwarded-For only behind a trusted proxy", async () => {
+  const { app } = setup({ cfg: { trustedProxies: ["10.0.0.0/8", "::1", "fd00::/8"] } });
+  const viaProxy = async (forwarded: string, password: string, peer = "10.1.2.3") => {
+    const f = await signInForm(app);
+    return app.inject({
+      method: "POST",
+      url: "/signin/admin",
+      remoteAddress: peer,
+      headers: { cookie: f.cookie, "content-type": FORM, "x-forwarded-for": forwarded },
+      payload: form({ csrf: f.csrf, password }),
+    });
+  };
+  for (let i = 0; i < 10; i++) assert.equal((await viaProxy("203.0.113.7", "nope")).statusCode, 401);
+  assert.equal((await viaProxy("203.0.113.7", ADMIN_PASSWORD)).statusCode, 429);
+  assert.equal((await viaProxy("198.51.100.9", ADMIN_PASSWORD)).statusCode, 303);
+  // An untrusted peer cannot pick its address with the header.
+  for (let i = 0; i < 10; i++) await viaProxy(`198.51.100.${i + 20}`, "nope", "192.0.2.1");
+  assert.equal((await viaProxy("198.51.100.99", ADMIN_PASSWORD, "192.0.2.1")).statusCode, 429);
+});
+
+test("LDAP failures for the uid admin do not lock out the emergency admin", async () => {
+  const { app } = setup();
+  for (let i = 0; i < 10; i++) await postSignIn(app, "/signin/ldap", { uid: "admin", password: "nope" }, `203.0.113.${i + 1}`);
+  assert.equal((await postSignIn(app, "/signin/admin", { password: ADMIN_PASSWORD }, "198.51.100.9")).statusCode, 303);
+});
+
+test("the sign-in form cookie is Secure when publicUrl is https", async () => {
+  const { app } = setup({ cfg: { publicUrl: "https://tabletop.example.test" } });
+  const line = cookieLine(await get(app, undefined, "/signin"), "tt_form")!;
+  assert.match(line, /; Secure/);
+  assert.match(line, /; HttpOnly/);
+  assert.match(line, /; Path=\/signin/);
+});
+
+test("a damaged people.json does not block sign-in; the campaign page falls back to uids", async () => {
+  const { app, layout, campaigns, logs } = setup();
+  writeFileSync(resolve(layout.portal, "people.json"), "{ damaged");
+  const alice = await signIn(app, "alice");
+  const id = await newCampaign(app, alice, "Lost Mine");
+  campaigns.update(id, { members: { alice: "gm", dave: "player" } });
+  const page = await get(app, alice, `/campaigns/${id}`);
+  assert.equal(page.statusCode, 200);
+  assert.match(page.body, /dave/);
+  assert.ok(logs.some((l) => /people/.test(l)));
+  assert.ok(logs.every((l) => !l.includes("damaged")));
+});
+
+test("without LDAP a damaged people.json shows a notice instead of the picker", async () => {
+  const { app, layout, campaigns } = setup({ cfg: { ldap: undefined, signIn: ["oidc"], oidc: OIDC } });
+  writeFileSync(resolve(layout.portal, "people.json"), "{ damaged");
+  const c = campaigns.create("Lost Mine", "alice");
+  const admin = await signInAdmin(app);
+  const page = await get(app, admin, `/campaigns/${c.id}`);
+  assert.equal(page.statusCode, 200);
+  assert.match(page.body, /cannot be read/);
+  assert.doesNotMatch(page.body, /name="m\./);
+  assert.match(page.body, /name="title"/);
+  assert.equal((await post(app, admin, `/campaigns/${c.id}`, { members: "1", "m.bob": "player" })).statusCode, 503);
+  assert.deepEqual(campaigns.get(c.id)!.members, { alice: "gm" });
+});
+
+test("a damaged people.json does not block an OIDC sign-in", async () => {
+  const s = setup({
+    cfg: { signIn: ["oidc"], oidc: OIDC, ldap: undefined },
+    auth: {
+      oidcStart: async () => ({ url: "https://login.test/a", state: "s", verifier: "v", nonce: "n" }),
+      oidcFinish: async () => ({ uid: "bob", name: "Bob B" }),
+      admitOidc: async (_c, cl) => person(cl.uid, cl.name),
+    },
+  });
+  writeFileSync(resolve(s.layout.portal, "people.json"), "{ damaged");
+  const started = await get(s.app, undefined, "/signin/oidc");
+  const res = await s.app.inject({ method: "GET", url: "/signin/oidc/callback?code=x&state=s", headers: { cookie: cookiePair(started, "tt_oidc") } });
+  await agentFrom(s.app, res);
+  assert.equal(readFileSync(resolve(s.layout.portal, "people.json"), "utf8"), "{ damaged");
+});
+
 test("sign out clears the session cookie", async () => {
   const { app } = setup();
   const alice = await signIn(app, "alice");
@@ -374,6 +460,43 @@ test("sign out clears the session cookie", async () => {
   assert.equal(res.statusCode, 303);
   assert.equal(res.headers.location, "/signin");
   assert.match(cookieLine(res, "tt")!, /^tt=;.*Max-Age=0/);
+});
+
+test("sign out without a live session just clears the cookie", async () => {
+  const { app, time } = setup();
+  const alice = await signIn(app, "alice");
+  time.now += 13 * 3600_000;
+  for (const headers of [{ cookie: alice.cookie, "content-type": FORM }, { "content-type": FORM }]) {
+    const res = await app.inject({ method: "POST", url: "/signout", headers, payload: "" });
+    assert.equal(res.statusCode, 303);
+    assert.equal(res.headers.location, "/signin");
+    assert.match(cookieLine(res, "tt")!, /^tt=;.*Max-Age=0/);
+  }
+});
+
+test("sign out with a live session still needs its csrf", async () => {
+  const { app } = setup();
+  const alice = await signIn(app, "alice");
+  const res = await post(app, alice, "/signout", {}, false);
+  assert.equal(res.statusCode, 403);
+  assert.equal((await get(app, alice, "/")).statusCode, 200);
+});
+
+test("a duplicated csrf field is refused", async () => {
+  const { app, campaigns } = setup();
+  const alice = await signIn(app, "alice");
+  const payload = `csrf=${encodeURIComponent(alice.csrf)}&csrf=${encodeURIComponent(alice.csrf)}&title=x`;
+  const res = await app.inject({ method: "POST", url: "/campaigns", headers: { cookie: alice.cookie, "content-type": FORM }, payload });
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(campaigns.list(), []);
+  const f = await signInForm(app);
+  const signin = await app.inject({
+    method: "POST",
+    url: "/signin/ldap",
+    headers: { cookie: f.cookie, "content-type": FORM },
+    payload: `csrf=${f.csrf}&csrf=${f.csrf}&uid=alice&password=pw-alice`,
+  });
+  assert.equal(signin.statusCode, 403);
 });
 
 // --- OIDC
@@ -644,6 +767,66 @@ test("a game master adds and takes off members; taken off is 'removed'; outsider
   assert.deepEqual(campaigns.get(id)!.members, { alice: "gm", bob: "removed" });
   assert.equal(calls.memberChanged.length, 2);
   assert.equal((await post(app, alice, `/campaigns/${id}`, { members: "1", "m.bob": "owner" })).statusCode, 400);
+});
+
+test("a removed member set back to player is a member again", async () => {
+  const { app, campaigns } = setup();
+  const alice = await signIn(app, "alice");
+  const id = await newCampaign(app, alice, "Lost Mine");
+  campaigns.update(id, { members: { alice: "gm", bob: "removed" } });
+  assert.equal((await post(app, alice, `/campaigns/${id}`, { members: "1", "m.bob": "player" })).statusCode, 303);
+  assert.deepEqual(campaigns.get(id)!.members, { alice: "gm", bob: "player" });
+});
+
+test("a member edit builds on the campaign as stored after the directory answered", async () => {
+  // bob leaves the group; a membership refresh marks him removed while the form post waits on the directory.
+  let campaignId = "";
+  let store: CampaignStore | undefined;
+  const s = setup({
+    auth: {
+      ldapMembers: async () => {
+        if (campaignId) store!.update(campaignId, { members: { ...store!.get(campaignId)!.members, bob: "removed" } });
+        return [person("alice", "Alice A"), person("carol", "Carol C")];
+      },
+    },
+  });
+  store = s.campaigns;
+  const alice = await signIn(s.app, "alice");
+  const id = await newCampaign(s.app, alice, "Lost Mine");
+  s.campaigns.update(id, { members: { alice: "gm", bob: "player" } });
+  campaignId = id;
+  const res = await post(s.app, alice, `/campaigns/${id}`, { members: "1", "m.bob": "player", "m.carol": "player" });
+  assert.equal(res.statusCode, 303);
+  assert.deepEqual(s.campaigns.get(id)!.members, { alice: "gm", bob: "removed", carol: "player" });
+});
+
+test("a campaign deleted while the directory answered gives 404 and is not written again", async () => {
+  let campaignId = "";
+  let store: CampaignStore | undefined;
+  const s = setup({
+    auth: {
+      ldapMembers: async () => {
+        if (campaignId) store!.remove(campaignId, new Date(START));
+        return GROUP;
+      },
+    },
+  });
+  store = s.campaigns;
+  const alice = await signIn(s.app, "alice");
+  const id = await newCampaign(s.app, alice, "Lost Mine");
+  campaignId = id;
+  const res = await post(s.app, alice, `/campaigns/${id}`, { members: "1", "m.bob": "player" });
+  assert.equal(res.statusCode, 404);
+  assert.equal(s.campaigns.get(id), undefined);
+  assert.equal(existsSync(resolve(s.layout.campaigns, id)), false);
+});
+
+test("the emergency admin cannot create a campaign", async () => {
+  const { app, campaigns } = setup();
+  const admin = await signInAdmin(app);
+  assert.doesNotMatch((await get(app, admin, "/")).body, /action="\/campaigns"/);
+  assert.equal((await post(app, admin, "/campaigns", { title: "Admin's" })).statusCode, 403);
+  assert.deepEqual(campaigns.list(), []);
 });
 
 test("a player cannot change a campaign", async () => {

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { BlockList, isIPv4, isIPv6 } from "node:net";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -54,6 +55,24 @@ const MIN_SECRET = 16;
 const LDAP_NAMES = ["url", "bind_dn", "bind_password", "user_base", "group_base", "ca"];
 const OPSTEND_NAMES = ["URL", "BIND_DN", "TOKEN", "CA_FILE", "BASE_DN"];
 const PEM_MARK = "-----BEGIN CERTIFICATE-----";
+
+// An IPv4 or IPv6 address, or one with a /prefix, as net.BlockList takes it. No names, no zones.
+export function isAddressOrCidr(entry: string): boolean {
+  const m = /^([^/]+)(?:\/(0|[1-9]\d{0,2}))?$/.exec(entry);
+  if (!m) return false;
+  const [, addr, prefix] = m as unknown as [string, string, string | undefined];
+  const type = isIPv4(addr) ? "ipv4" : isIPv6(addr) && !addr.includes("%") ? "ipv6" : undefined;
+  if (!type) return false;
+  if (prefix === undefined) return true;
+  const bits = Number(prefix);
+  if (bits > (type === "ipv4" ? 32 : 128)) return false;
+  try {
+    new BlockList().addSubnet(addr, bits, type);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // Messages name the setting, never its value: ldap_* and the others lower-case without the
 // TABLETOP_ prefix, OPSTEND_DIRECTORY_* by their full variable name.
@@ -161,6 +180,9 @@ export function loadConfig(
   const o = group("oidc", ["issuer", "client_id", "client_secret"]);
   if (o && get("public_url") === undefined) problems.push("public_url is required when OIDC is set");
 
+  const trustedProxies = list("trusted_proxies");
+  if (!trustedProxies.every(isAddressOrCidr)) problems.push("trusted_proxies must list IP addresses or CIDR ranges, separated by commas");
+
   const port = int("port", 8080, 1, 65535);
   const membershipRefreshMinutes = int("membership_refresh_minutes", 15, 1, 1440);
   const dataDir = get("data_dir") ?? "/data";
@@ -183,7 +205,7 @@ export function loadConfig(
     oidc: o && { issuer: o.issuer!, clientId: o.client_id!, clientSecret: o.client_secret! },
     adminPassword,
     portalKey,
-    trustedProxies: list("trusted_proxies"),
+    trustedProxies,
     membershipRefreshMinutes,
     dnd5e: DND5E,
   };

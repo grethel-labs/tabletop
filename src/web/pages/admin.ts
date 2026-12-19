@@ -2,7 +2,7 @@
 // admin actions (EULA, force unload, modules, release upload) and their states.
 import type { FastifyInstance } from "fastify";
 import { document, html, message } from "../html.ts";
-import { viewer, type Web } from "../server.ts";
+import { viewer, type Web } from "../context.ts";
 
 export function adminRoutes(app: FastifyInstance, web: Web): void {
   app.get("/admin", async (req, reply) => {

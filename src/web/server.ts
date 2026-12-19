@@ -10,13 +10,13 @@ import type { Config } from "../config.ts";
 import type { Layout } from "../layout.ts";
 import type { People } from "../people.ts";
 import { type AuthOps, type TableOps, TableRefused } from "../ports.ts";
-import type { Person } from "../rules.ts";
-import { type Html, message, SECURITY_HEADERS, type Viewer } from "./html.ts";
+import { viewer, type Web } from "./context.ts";
+import { type Html, message, SECURITY_HEADERS } from "./html.ts";
 import { adminRoutes } from "./pages/admin.ts";
 import { campaignRoutes } from "./pages/campaign.ts";
 import { homeRoutes } from "./pages/home.ts";
 import { signinRoutes } from "./pages/signin.ts";
-import { Cookies, sameToken, type Session } from "./session.ts";
+import { Cookies, sameToken } from "./session.ts";
 import { CSS } from "./style.ts";
 
 export interface WebDeps {
@@ -33,33 +33,6 @@ export interface WebDeps {
 
 // The sign-in functions main passes as deps.auth.
 export const directoryAuth: AuthOps = { ldapSignIn, ldapMembers, oidcStart, oidcFinish, admitOidc };
-
-// What the page modules share.
-export interface Web {
-  cfg: Config;
-  campaigns: CampaignStore;
-  tables: TableOps;
-  auth: AuthOps;
-  people: People;
-  clock: () => number;
-  log: (line: string) => void;
-  cookies: Cookies;
-  rate: RateLimit;
-  // publicUrl without a trailing slash.
-  base: string;
-  session(req: FastifyRequest): Session | undefined;
-  // For GET pages: the session, or a redirect to /signin has been sent.
-  signedIn(req: FastifyRequest, reply: FastifyReply): Session | undefined;
-  // For every POST but sign-in: the session if the form's csrf matches it, or 403 has been sent.
-  posting(req: FastifyRequest, reply: FastifyReply): Session | undefined;
-  field(req: FastifyRequest, name: string): string | undefined;
-  send(reply: FastifyReply, status: number, page: Html): FastifyReply;
-  // A load or unload that threw: the manager's refusal is shown (409), anything else logged (500).
-  failed(reply: FastifyReply, s: Session, what: string, e: unknown): FastifyReply;
-}
-
-export const viewer = (s: Session): Viewer => ({ name: s.name, admin: s.admin, csrf: s.csrf });
-export const personOf = (s: Session): Person => ({ uid: s.uid, name: s.name, admin: s.admin });
 
 function makeWeb(deps: WebDeps): Web {
   const cookies = new Cookies(deps.cfg.portalKey, deps.cfg.publicUrl.startsWith("https:"), deps.clock);
@@ -83,6 +56,7 @@ function makeWeb(deps: WebDeps): Web {
     log,
     cookies,
     rate: new RateLimit(10, 5 * 60_000, deps.clock),
+    adminRate: new RateLimit(10, 5 * 60_000, deps.clock),
     base: deps.cfg.publicUrl.replace(/\/+$/, ""),
     session,
     signedIn(req, reply) {

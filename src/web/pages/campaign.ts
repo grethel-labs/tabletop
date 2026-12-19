@@ -6,10 +6,8 @@ import { LdapUnavailable } from "../../auth/ldap.ts";
 import type { Campaign, Role } from "../../campaigns.ts";
 import { canDelete, canLoad, canManage, canSee, type LoadDecision, type Person } from "../../rules.ts";
 import { CONFIRM_DELETE, csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
-import { personOf, viewer, type Web } from "../server.ts";
+import { DIRECTORY_DOWN, knownPeople, PEOPLE_UNREADABLE, personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
 import type { Session } from "../session.ts";
-import { ROLE_NAMES } from "./home.ts";
-import { DIRECTORY_DOWN } from "./signin.ts";
 
 const MAX_TITLE = 100;
 type Choice = "gm" | "player" | "none";
@@ -28,11 +26,25 @@ function cleanTitle(raw: string | undefined): string | undefined {
   return t && t.length <= MAX_TITLE && !/[\u0000-\u001f\u007f]/.test(t) ? t : undefined;
 }
 
+type Picks = { people: Person[] } | { error: string };
+
 // Who may be picked as a member: the group's current members with a Directory, otherwise the
-// people who signed in. Never a reserved uid. Throws LdapUnavailable.
-async function pickable(web: Web): Promise<Person[]> {
-  const list = web.cfg.ldap ? await web.auth.ldapMembers(web.cfg.ldap, web.cfg.group) : web.people.list();
-  return list.filter((p) => !isReservedUid(p.uid)).sort((a, b) => a.name.localeCompare(b.name));
+// people who signed in (`known`, people.json read once; undefined when damaged). Never a reserved uid.
+async function pickable(web: Web, id: string, known: Person[] | undefined): Promise<Picks> {
+  let list: Person[];
+  if (web.cfg.ldap) {
+    try {
+      list = await web.auth.ldapMembers(web.cfg.ldap, web.cfg.group);
+    } catch (e) {
+      if (!(e instanceof LdapUnavailable)) throw e;
+      web.log(`campaign ${id}: member list: the directory cannot be reached: ${e.message}`);
+      return { error: DIRECTORY_DOWN };
+    }
+  } else {
+    if (!known) return { error: PEOPLE_UNREADABLE };
+    list = known;
+  }
+  return { people: list.filter((p) => !isReservedUid(p.uid)).sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
 function hidden(web: Web, reply: FastifyReply, s: Session): FastifyReply {
@@ -44,13 +56,15 @@ function visible(web: Web, s: Session, id: string): Campaign | undefined {
   return c && canSee(personOf(s), c) ? c : undefined;
 }
 
-function membersSection(web: Web, v: Viewer, c: Campaign, manage: boolean, picks: Person[] | undefined): Html {
-  const names = new Map((picks ?? []).map((p) => [p.uid, p.name]));
-  const nameOf = (uid: string) => names.get(uid) ?? web.people.name(uid) ?? uid;
+// Names come from the picker, then from people.json, then the uid itself.
+function membersSection(v: Viewer, c: Campaign, manage: boolean, found: Picks | undefined, known: Person[] | undefined): Html {
+  const picks = found && "people" in found ? found.people : undefined;
+  const names = new Map([...(known ?? []), ...(picks ?? [])].map((p) => [p.uid, p.name]));
+  const nameOf = (uid: string) => names.get(uid) ?? uid;
   const active = Object.entries(c.members).filter(([, r]) => r === "gm" || r === "player");
   const readOnly = html`<ul>${active.map(([uid, r]) => html`<li>${nameOf(uid)} <span class="muted">(${uid})</span>: ${ROLE_NAMES[r]}${uid === c.owner ? ", owner" : ""}</li>`)}</ul>`;
   if (!manage) return readOnly;
-  if (!picks) return html`<p class="notice">${DIRECTORY_DOWN} The member list cannot be changed now.</p>${readOnly}`;
+  if (!picks) return html`<p class="notice">${found && "error" in found ? found.error : ""} The member list cannot be changed now.</p>${readOnly}`;
   const offered = new Set(picks.map((p) => p.uid));
   const gone = active.filter(([uid]) => uid !== c.owner && !offered.has(uid));
   const roleOf = (uid: string): Choice => {
@@ -78,15 +92,8 @@ async function campaignPage(web: Web, s: Session, c: Campaign): Promise<Html> {
   const p = personOf(s);
   const v = viewer(s);
   const manage = canManage(p, c);
-  let picks: Person[] | undefined;
-  if (manage) {
-    try {
-      picks = await pickable(web);
-    } catch (e) {
-      if (!(e instanceof LdapUnavailable)) throw e;
-      web.log(`campaign ${c.id}: member list: the directory cannot be reached: ${e.message}`);
-    }
-  }
+  const known = knownPeople(web);
+  const found = manage ? await pickable(web, c.id, known) : undefined;
   const body = html`<h1>${c.title}</h1>
 ${manage
   ? html`<form method="post" action="/campaigns/${c.id}">${csrfField(v)}
@@ -94,7 +101,7 @@ ${manage
 <button>Save title</button></form>`
   : ""}
 <h2>Members</h2>
-${membersSection(web, v, c, manage, picks)}
+${membersSection(v, c, manage, found, known)}
 ${canDelete(p, c)
   ? html`<h2>Delete</h2>
 <form method="post" action="/campaigns/${c.id}/delete" onsubmit="${CONFIRM_DELETE}">${csrfField(v)}
@@ -155,21 +162,23 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
     const title = rawTitle === undefined ? undefined : cleanTitle(rawTitle);
     if (rawTitle !== undefined && !title) return web.send(reply, 400, message("Title needed", `A title has 1 to ${MAX_TITLE} characters.`, viewer(s)));
 
+    let current = c;
     let members: Record<string, Role> | undefined;
     if (web.field(req, "members") === "1") {
-      let picks: Person[];
-      try {
-        picks = await pickable(web);
-      } catch (e) {
-        if (!(e instanceof LdapUnavailable)) throw e;
-        web.log(`campaign ${c.id}: member list: the directory cannot be reached: ${e.message}`);
-        return web.send(reply, 503, message("Directory unavailable", `${DIRECTORY_DOWN} The members were not changed.`, viewer(s)));
-      }
-      members = membersFrom(web, req, c, picks);
+      const found = await pickable(web, c.id, web.cfg.ldap ? undefined : knownPeople(web));
+      if ("error" in found) return web.send(reply, 503, message("Members not changed", `${found.error} The members were not changed.`, viewer(s)));
+      // The directory call took time: a membership refresh, another edit or a delete may have
+      // happened meanwhile. Build on the campaign as it is stored now, never on the earlier read.
+      const fresh = visible(web, s, c.id);
+      if (!fresh) return hidden(web, reply, s);
+      if (!canManage(personOf(s), fresh)) return web.send(reply, 403, message("Refused", "Only game masters change a campaign.", viewer(s)));
+      current = fresh;
+      members = membersFrom(web, req, current, found.people);
       if (!members) return web.send(reply, 400, message("Bad request", "A role is game master, player or not a member.", viewer(s)));
     }
 
-    const changed = members !== undefined && !sameMembers(members, c.members);
+    // No await from here to the write: nothing can change the campaign in between.
+    const changed = members !== undefined && !sameMembers(members, current.members);
     web.campaigns.update(c.id, { title, members: changed ? members : undefined });
     if (title !== undefined) web.log(`campaign ${c.id}: title changed by ${s.uid}`);
     if (changed) {
