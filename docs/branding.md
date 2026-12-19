@@ -25,9 +25,17 @@ style, not an approved Grethel Labs mark. Every mark of the family follows the s
 - **Type.** Inter (SIL Open Font License 1.1), shaped with HarfBuzz (with its kerning) and
   converted to paths; no font is loaded. The sizes match identity's wordmark.
 
-The idea of this mark: a d20 on the table. The die is drawn on a vertex, its front face in
-mint and its three neighbouring faces split by knockouts; the teal line under it is the
-table it lands on.
+The idea of this mark: a d20 mid-roll, landing on a natural 20. The die is tilted 18°,
+drawn on a vertex with its three neighbouring faces split by knockouts; its front face
+shows "20" knocked out in Inter ExtraBold. The teal gesture is the motion arc behind the
+die, and the two mint accents are sparks.
+
+Two deliberate deviations from the family's rules, chosen for this mark:
+
+- **A second teal element.** The front face is teal too, so the 20 is the brightest
+  thing in the tile. The arc stays the one teal stroke.
+- **The "20" is finer than 4 units.** It reads from 32 px; at 16 px the face reads as a
+  teal triangle on a dark die, and the arc and the tilt carry the mark.
 
 | File | Use |
 | --- | --- |
