@@ -1,0 +1,121 @@
+# Test directory in the FreeIPA layout. Passwords are test values (cleartext, test only).
+dn: dc=example,dc=test
+objectClass: dcObject
+objectClass: organization
+dc: example
+o: Example
+
+dn: cn=accounts,dc=example,dc=test
+objectClass: organizationalRole
+cn: accounts
+
+dn: cn=users,cn=accounts,dc=example,dc=test
+objectClass: organizationalRole
+cn: users
+
+dn: cn=groups,cn=accounts,dc=example,dc=test
+objectClass: organizationalRole
+cn: groups
+
+dn: cn=etc,dc=example,dc=test
+objectClass: organizationalRole
+cn: etc
+
+dn: cn=sysaccounts,cn=etc,dc=example,dc=test
+objectClass: organizationalRole
+cn: sysaccounts
+
+dn: uid=tabletop-reader,cn=sysaccounts,cn=etc,dc=example,dc=test
+objectClass: account
+objectClass: simpleSecurityObject
+uid: tabletop-reader
+userPassword: reader-test-password
+
+dn: uid=alice,cn=users,cn=accounts,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: alice
+cn: Alice Archer
+sn: Archer
+mail: alice@example.test
+userPassword: alice-test-password
+
+dn: uid=bob,cn=users,cn=accounts,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: bob
+cn: Bob Brewer
+sn: Brewer
+mail: bob@example.test
+userPassword: bob-test-password
+
+dn: uid=carol,cn=users,cn=accounts,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: carol
+cn: Carol Cooper
+sn: Cooper
+mail: carol@example.test
+userPassword: carol-test-password
+
+# FreeIPA ships a person `admin`; it collides with the emergency admin.
+dn: uid=admin,cn=users,cn=accounts,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: admin
+cn: IPA Admin
+sn: Admin
+mail: admin@example.test
+userPassword: admin-ldap-test-password
+
+# Locked: no userPassword, so no bind can succeed.
+dn: uid=dave,cn=users,cn=accounts,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: dave
+cn: Dave Dyer
+sn: Dyer
+mail: dave@example.test
+
+dn: cn=tabletop,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: tabletop
+member: uid=alice,cn=users,cn=accounts,dc=example,dc=test
+member: uid=bob,cn=users,cn=accounts,dc=example,dc=test
+member: uid=admin,cn=users,cn=accounts,dc=example,dc=test
+
+dn: cn=other,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: other
+member: uid=carol,cn=users,cn=accounts,dc=example,dc=test
+
+# A second service account that may read groups but not people.
+dn: uid=groups-only,cn=sysaccounts,cn=etc,dc=example,dc=test
+objectClass: account
+objectClass: simpleSecurityObject
+uid: groups-only
+userPassword: groups-only-test-password
+
+# Group cases for ldapMembers.
+dn: cn=stale,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: stale
+member: uid=gone,cn=users,cn=accounts,dc=example,dc=test
+
+dn: cn=mixed,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: mixed
+member: uid=alice,cn=users,cn=accounts,dc=example,dc=test
+member: uid=gone,cn=users,cn=accounts,dc=example,dc=test
+
+dn: cn=onlyadmin,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: onlyadmin
+member: uid=admin,cn=users,cn=accounts,dc=example,dc=test
+
+dn: cn=withsys,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: withsys
+member: uid=alice,cn=users,cn=accounts,dc=example,dc=test
+member: uid=tabletop-reader,cn=sysaccounts,cn=etc,dc=example,dc=test
+
+dn: cn=outside,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: outside
+member: uid=tabletop-reader,cn=sysaccounts,cn=etc,dc=example,dc=test
+member: cn=other,cn=groups,cn=accounts,dc=example,dc=test

@@ -8,6 +8,7 @@ const base = {
   TABLETOP_OIDC_ISSUER: "https://idp.example/",
   TABLETOP_OIDC_CLIENT_ID: "tabletop",
   TABLETOP_OIDC_CLIENT_SECRET: "oidc-secret",
+  TABLETOP_PUBLIC_URL: "https://tabletop.example",
 };
 const ldap = {
   TABLETOP_LDAP_URL: "ldaps://ldap.example",
@@ -15,6 +16,7 @@ const ldap = {
   TABLETOP_LDAP_BIND_PASSWORD: "ldap-secret",
   TABLETOP_LDAP_USER_BASE: "ou=people,dc=example",
   TABLETOP_LDAP_GROUP_BASE: "ou=groups,dc=example",
+  TABLETOP_LDAP_CA: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
 };
 
 test("splits license keys and trims them", () => {
@@ -45,10 +47,113 @@ test("reads LDAP, OIDC and list settings", () => {
   assert.equal(c.port, 9000);
 });
 
-test("needs at least one sign-in method besides the admin", () => {
+test("no sign-in method besides the admin is not an error", () => {
+  const c = loadConfig({ TABLETOP_ADMIN_PASSWORD: base.TABLETOP_ADMIN_PASSWORD, TABLETOP_PORTAL_KEY: base.TABLETOP_PORTAL_KEY });
+  assert.deepEqual(c.signIn, []);
+  assert.equal(c.ldapSource, undefined);
+});
+
+test("signIn lists the configured methods", () => {
+  assert.deepEqual(loadConfig({ ...base, ...ldap, TABLETOP_PUBLIC_URL: "https://t.example" }).signIn, ["ldap", "oidc"]);
+  assert.equal(loadConfig({ ...base, ...ldap, TABLETOP_PUBLIC_URL: "https://t.example" }).ldapSource, "tabletop");
+});
+
+const PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+const opstend = {
+  TABLETOP_ADMIN_PASSWORD: base.TABLETOP_ADMIN_PASSWORD,
+  TABLETOP_PORTAL_KEY: base.TABLETOP_PORTAL_KEY,
+  OPSTEND_DIRECTORY_URL: "ldaps://dir.example",
+  OPSTEND_DIRECTORY_BIND_DN: "uid=svc,cn=users,cn=accounts,dc=example,dc=test",
+  OPSTEND_DIRECTORY_TOKEN: "dir-token-value-xyz",
+  OPSTEND_DIRECTORY_CA_FILE: "/run/ca.pem",
+  OPSTEND_DIRECTORY_BASE_DN: "dc=example,dc=test",
+};
+const files = (m: Record<string, string>) => (p: string): string => {
+  if (p in m) return m[p]!;
+  throw new Error(`ENOENT secret-path-content ${p}`);
+};
+
+test("reads the OpsTend Directory settings", () => {
+  const c = loadConfig(opstend, files({ "/run/ca.pem": PEM }));
+  assert.equal(c.ldapSource, "opstend");
+  assert.equal(c.ldap?.url, "ldaps://dir.example");
+  assert.equal(c.ldap?.bindDn, opstend.OPSTEND_DIRECTORY_BIND_DN);
+  assert.equal(c.ldap?.bindPassword, "dir-token-value-xyz");
+  assert.equal(c.ldap?.ca, PEM);
+  assert.equal(c.ldap?.userBase, "cn=users,cn=accounts,dc=example,dc=test");
+  assert.equal(c.ldap?.groupBase, "cn=groups,cn=accounts,dc=example,dc=test");
+  assert.deepEqual(c.signIn, ["ldap"]);
+});
+
+test("both setting sets are an error that names both and holds no value", () => {
   assert.throws(
-    () => loadConfig({ TABLETOP_ADMIN_PASSWORD: base.TABLETOP_ADMIN_PASSWORD, TABLETOP_PORTAL_KEY: base.TABLETOP_PORTAL_KEY }),
-    (e) => e instanceof ConfigError && /ldap_url or oidc_issuer/.test(e.message),
+    () => loadConfig({ ...opstend, ...ldap, TABLETOP_LDAP_CA: PEM }, files({ "/run/ca.pem": PEM })),
+    (e) => e instanceof ConfigError && /both set/.test(e.message) && !e.message.includes("ldaps://"),
+  );
+});
+
+test("an ldap:// URL names ldap_url", () => {
+  assert.throws(
+    () => loadConfig({ ...base, ...ldap, TABLETOP_LDAP_URL: "ldap://ldap.example", TABLETOP_LDAP_CA: PEM }),
+    (e) => e instanceof ConfigError && /ldap_url/.test(e.message) && !e.message.includes("ldap.example"),
+  );
+});
+
+test("a missing CA file names OPSTEND_DIRECTORY_CA_FILE and holds no secret", () => {
+  assert.throws(
+    () => loadConfig(opstend, files({})),
+    (e) =>
+      e instanceof ConfigError &&
+      /OPSTEND_DIRECTORY_CA_FILE/.test(e.message) &&
+      !e.message.includes("dir-token-value-xyz") &&
+      !e.message.includes("/run/ca.pem") &&
+      !e.message.includes("secret-path-content"),
+  );
+});
+
+test("a CA without a certificate is an error", () => {
+  assert.throws(() => loadConfig(opstend, files({ "/run/ca.pem": "not pem" })), /OPSTEND_DIRECTORY_CA_FILE/);
+  assert.throws(() => loadConfig({ ...base, ...ldap, TABLETOP_LDAP_CA: "" }), /ldap_ca/);
+});
+
+test("an incomplete OpsTend set names the missing variable", () => {
+  const { OPSTEND_DIRECTORY_TOKEN, ...rest } = opstend;
+  assert.throws(() => loadConfig(rest, files({ "/run/ca.pem": PEM })), /OPSTEND_DIRECTORY_TOKEN/);
+});
+
+test("TABLETOP_LDAP_CA is PEM text or a path", () => {
+  const fromText = loadConfig({ ...base, ...ldap, TABLETOP_LDAP_CA: PEM });
+  assert.equal(fromText.ldap?.ca, PEM);
+  const fromPath = loadConfig({ ...base, ...ldap, TABLETOP_LDAP_CA: "/etc/ca.pem" }, files({ "/etc/ca.pem": PEM }));
+  assert.equal(fromPath.ldap?.ca, PEM);
+  assert.throws(
+    () => loadConfig({ ...base, ...ldap, TABLETOP_LDAP_CA: "/missing.pem" }, files({})),
+    (e) => e instanceof ConfigError && /ldap_ca/.test(e.message) && !e.message.includes("/missing.pem"),
+  );
+});
+
+test("the OpsTend sandbox environment loads with no sign-in method", () => {
+  const hex = (c: string) => c.repeat(48);
+  const c = loadConfig({
+    TABLETOP_LICENSE_KEYS: `${hex("a")},${hex("b")}`,
+    TABLETOP_ADMIN_PASSWORD: hex("c"),
+    TABLETOP_PORTAL_KEY: hex("d"),
+    TABLETOP_FOUNDRY_USERNAME: "someone",
+    TABLETOP_FOUNDRY_PASSWORD: hex("e"),
+  });
+  assert.deepEqual(c.signIn, []);
+  assert.equal(c.licenseKeys.length, 2);
+});
+
+test("OIDC without public_url is an error naming public_url", () => {
+  const { TABLETOP_PUBLIC_URL, ...noUrl } = base;
+  assert.throws(() => loadConfig(noUrl), /public_url/);
+});
+
+test("problems are collected into one error", () => {
+  assert.throws(
+    () => loadConfig({ TABLETOP_PORT: "x", TABLETOP_PORTAL_KEY: base.TABLETOP_PORTAL_KEY }),
+    (e) => e instanceof ConfigError && /port/.test(e.message) && /admin_password/.test(e.message),
   );
 });
 
