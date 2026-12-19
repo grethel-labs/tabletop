@@ -143,6 +143,32 @@ describe("LDAP", { skip }, () => {
     }
   });
 
+  test("people the reader cannot read: ldapMembers throws, it does not return []", async () => {
+    const blind = { ...cfg, bindDn: fx.groupsOnlyDn, bindPassword: fx.groupsOnlyPassword };
+    await assert.rejects(ldapMembers(blind, "tabletop"), LdapUnavailable);
+  });
+
+  test("a group whose only member was deleted throws; a deleted member beside a live one is skipped", async () => {
+    await assert.rejects(ldapMembers(cfg, "stale"), LdapUnavailable);
+    assert.deepEqual((await ldapMembers(cfg, "mixed")).map((p) => p.uid), ["alice"]);
+  });
+
+  test("a group holding only a reserved person is valid and empty", async () => {
+    assert.deepEqual(await ldapMembers(cfg, "onlyadmin"), []);
+  });
+
+  test("a member outside userBase (the reader itself) is not a person", async () => {
+    assert.deepEqual((await ldapMembers(cfg, "withsys")).map((p) => p.uid), ["alice"]);
+    const odd = { ...cfg, userBase: cfg.userBase.toUpperCase().replaceAll(",", " , ").replace("CN=", "cn =") };
+    assert.deepEqual((await ldapMembers(odd, "withsys")).map((p) => p.uid), ["alice"]);
+  });
+
+  test("the reserved check also covers the entry found, not only the typed uid", async () => {
+    assert.equal(await ldapSignIn(cfg, "tabletop", "admin ", "admin-ldap-test-password"), null);
+    assert.equal(await ldapIsMember(cfg, "tabletop", "admin "), false);
+    assert.equal(await ldapIsMember(cfg, "tabletop", "ADMIN"), false);
+  });
+
   test("a missing group refuses sign-in and membership, and ldapMembers throws", async () => {
     assert.equal(await ldapSignIn(cfg, "missing", "alice", "alice-test-password"), null);
     assert.equal(await ldapIsMember(cfg, "missing", "alice"), false);
@@ -206,6 +232,15 @@ describe("RateLimit", () => {
     assert.equal(rl.begin("a", "x"), true);
     assert.equal(rl.begin("a", "x"), true);
     assert.equal(rl.begin("a", "x"), false);
+  });
+
+  test("the sweep runs once per window, not on every call", () => {
+    let calls = 0;
+    const rl = new RateLimit(5, 1000, () => (calls++, 0));
+    for (let i = 0; i < 5000; i++) rl.begin(`u${i}`, `a${i}`);
+    calls = 0;
+    for (let i = 0; i < 2000; i++) rl.begin(`v${i}`, `b${i}`);
+    assert.ok(calls < 100_000, `${calls} clock reads`);
   });
 
   test("expired keys are swept", () => {

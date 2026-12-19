@@ -83,3 +83,33 @@ dn: cn=other,cn=groups,cn=accounts,dc=example,dc=test
 objectClass: groupOfNames
 cn: other
 member: uid=carol,cn=users,cn=accounts,dc=example,dc=test
+
+# A second service account that may read groups but not people.
+dn: uid=groups-only,cn=sysaccounts,cn=etc,dc=example,dc=test
+objectClass: account
+objectClass: simpleSecurityObject
+uid: groups-only
+userPassword: groups-only-test-password
+
+# Group cases for ldapMembers.
+dn: cn=stale,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: stale
+member: uid=gone,cn=users,cn=accounts,dc=example,dc=test
+
+dn: cn=mixed,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: mixed
+member: uid=alice,cn=users,cn=accounts,dc=example,dc=test
+member: uid=gone,cn=users,cn=accounts,dc=example,dc=test
+
+dn: cn=onlyadmin,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: onlyadmin
+member: uid=admin,cn=users,cn=accounts,dc=example,dc=test
+
+dn: cn=withsys,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: withsys
+member: uid=alice,cn=users,cn=accounts,dc=example,dc=test
+member: uid=tabletop-reader,cn=sysaccounts,cn=etc,dc=example,dc=test

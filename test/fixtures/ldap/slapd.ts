@@ -27,6 +27,9 @@ export interface LdapFixture {
   otherCa: string;
   bindDn: string;
   bindPassword: string;
+  // A service account that reads groups but not people.
+  groupsOnlyDn: string;
+  groupsOnlyPassword: string;
   userBase: string;
   groupBase: string;
   stop(): Promise<void>;
@@ -110,7 +113,7 @@ export async function startLdap(): Promise<LdapFixture> {
       `access to attrs=userPassword by anonymous auth by * none`,
       // The OpsTend read scope: people (entry, objectClass, uid, cn, mail) and groups (entry, objectClass, cn, member).
       `access to dn.subtree="cn=users,cn=accounts,${BASE}" attrs=entry,objectClass,uid,cn,mail by dn.exact="${rdn}" read by * none`,
-      `access to dn.subtree="cn=groups,cn=accounts,${BASE}" attrs=entry,objectClass,cn,member by dn.exact="${rdn}" read by * none`,
+      `access to dn.subtree="cn=groups,cn=accounts,${BASE}" attrs=entry,objectClass,cn,member by dn.exact="${rdn}" read by dn.exact="uid=groups-only,cn=sysaccounts,cn=etc,${BASE}" read by * none`,
       `access to * by * none`,
       "",
     ].join("\n"));
@@ -147,6 +150,8 @@ export async function startLdap(): Promise<LdapFixture> {
           otherCa: readFileSync(other.cert, "utf8"),
           bindDn: rdn,
           bindPassword: "reader-test-password",
+          groupsOnlyDn: `uid=groups-only,cn=sysaccounts,cn=etc,${BASE}`,
+          groupsOnlyPassword: "groups-only-test-password",
           userBase: `cn=users,cn=accounts,${BASE}`,
           groupBase: `cn=groups,cn=accounts,${BASE}`,
           stop,

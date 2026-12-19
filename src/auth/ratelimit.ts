@@ -3,6 +3,7 @@
 export class RateLimit {
   private readonly attempts = new Map<string, number[]>();
   private static readonly SWEEP_AT = 1000;
+  private sweptAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     private readonly max = 10,
@@ -20,6 +21,9 @@ export class RateLimit {
 
   private sweep(): void {
     if (this.attempts.size < RateLimit.SWEEP_AT) return;
+    const at = this.now();
+    if (at - this.sweptAt < this.windowMs) return;
+    this.sweptAt = at;
     for (const key of [...this.attempts.keys()]) this.recent(key);
   }
 

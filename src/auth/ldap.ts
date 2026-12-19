@@ -50,6 +50,41 @@ function escapeRdn(value: string): string {
     .replace(/\0/g, "\\00");
 }
 
+// Splits a DN into normalized RDNs: attribute names lower-cased, spaces around `,` `=` and
+// `+` dropped, values compared case-insensitively. Escapes are kept as written.
+function parseDn(dn: string): string[] {
+  const rdns: string[] = [];
+  let cur = "";
+  for (let i = 0; i < dn.length; i++) {
+    const ch = dn[i]!;
+    if (ch === "\\" && i + 1 < dn.length) {
+      cur += ch + dn[++i];
+    } else if (ch === ",") {
+      rdns.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  rdns.push(cur);
+  return rdns.map((r) =>
+    r
+      .split("+")
+      .map((ava) => {
+        const eq = ava.indexOf("=");
+        return eq < 0 ? ava.trim().toLowerCase() : `${ava.slice(0, eq).trim().toLowerCase()}=${ava.slice(eq + 1).trim().toLowerCase()}`;
+      })
+      .join("+"),
+  );
+}
+
+// Whether `dn` lies below `base`, compared RDN by RDN.
+function isUnder(dn: string, base: string): boolean {
+  const d = parseDn(dn);
+  const b = parseDn(base);
+  return d.length > b.length && b.every((r, i) => d[d.length - b.length + i] === r);
+}
+
 const first = (v: unknown): string | undefined => {
   const one = Array.isArray(v) ? v[0] : v;
   return typeof one === "string" && one !== "" ? one : undefined;
@@ -146,7 +181,8 @@ export async function ldapSignIn(
   if (uid === "" || password === "" || isReservedUid(uid)) return null;
   const found = await asService(cfg, async (c) => {
     const entry = await findUser(c, cfg, uid);
-    return entry ? { entry, member: await isMemberOf(c, cfg, group, entry.dn) } : undefined;
+    if (!entry || isReservedUid(first(entry.uid) ?? "")) return undefined;
+    return { entry, member: await isMemberOf(c, cfg, group, entry.dn) };
   });
   if (!found) return null;
 
@@ -166,32 +202,42 @@ export async function ldapIsMember(cfg: LdapConfig, group: string, uid: string):
   if (uid === "" || isReservedUid(uid)) return false;
   return asService(cfg, async (c) => {
     const entry = await findUser(c, cfg, uid);
-    return entry ? isMemberOf(c, cfg, group, entry.dn) : false;
+    if (!entry || isReservedUid(first(entry.uid) ?? "")) return false;
+    return isMemberOf(c, cfg, group, entry.dn);
   });
 }
 
-// Direct members of the group that are people (entries with a uid), reserved uids left out.
-// A missing group throws: an empty list would read as "everybody left".
+// Direct members of the group that are people under userBase, reserved uids left out. Fails
+// closed (LdapUnavailable) when the directory cannot show who is in the group: a missing group,
+// a read error on a member, or a group with people-looking members of which none can be read
+// (the reader lost access, or all of them were deleted). An empty list is only ever the truth.
 export async function ldapMembers(cfg: LdapConfig, group: string): Promise<Person[]> {
   return asService(cfg, async (c) => {
     const entry = await readGroup(c, cfg, group);
     if (!entry) throw new LdapUnavailable("the group was not found");
     const raw = entry.member;
-    const dns = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map(String);
-    const people = await Promise.all(
+    const dns = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw])
+      .map(String)
+      .filter((dn) => isUnder(dn, cfg.userBase));
+    const read = await Promise.all(
       dns.map(async (dn) => {
         try {
           const { searchEntries } = await c.search(dn, { scope: "base", attributes: ["uid", "cn"] });
-          return searchEntries[0] ? personOf(searchEntries[0]) : undefined;
+          return searchEntries[0];
         } catch (err) {
-          // A member that is not readable or not there (a nested group, a stale DN) is not a person.
-          if (err instanceof NoSuchObjectError || err instanceof InsufficientAccessError) return undefined;
+          // A deleted person may be skipped; any other error means the list cannot be trusted.
+          if (err instanceof NoSuchObjectError) return undefined;
           throw err;
         }
       }),
     );
+    const entries = read.filter((e): e is Entry => e !== undefined && first(e.uid) !== undefined);
+    if (dns.length > 0 && entries.length === 0) throw new LdapUnavailable("no member of the group could be read");
     const byUid = new Map<string, Person>();
-    for (const p of people) if (p) byUid.set(p.uid, p);
+    for (const e of entries) {
+      const p = personOf(e);
+      if (p) byUid.set(p.uid, p);
+    }
     return [...byUid.values()];
   });
 }
