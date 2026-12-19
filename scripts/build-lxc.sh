@@ -38,5 +38,14 @@ done
 if grep -q ' ./etc/tabletop/tabletop.env$' "$list"; then
   echo "FAILED: the template holds a settings file" >&2; exit 1
 fi
-echo "ok   $target: tabletop $version installed and enabled, no settings" >&2
+if grep -q ' ./etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service ' "$list"; then
+  echo "FAILED: systemd-networkd-wait-online would hold every boot" >&2; exit 1
+fi
+preset=$(tar --zstd -xOf "$OUT/$target" ./etc/systemd/system-preset/00-tabletop-template.preset 2>/dev/null || true)
+[ "$preset" = 'disable systemd-networkd-wait-online.service' ] \
+  || { echo "FAILED: no preset keeps systemd-networkd-wait-online off at the first boot" >&2; exit 1; }
+for unit in sys-kernel-config.mount sys-kernel-debug.mount systemd-journald-audit.socket; do
+  grep -q " ./etc/systemd/system/$unit -> /dev/null$" "$list" || { echo "FAILED: $unit is not masked" >&2; exit 1; }
+done
+echo "ok   $target: tabletop $version installed and enabled, no settings, boots as Proxmox's Debian template" >&2
 echo "$OUT/$target"
