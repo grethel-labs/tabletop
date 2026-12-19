@@ -1,0 +1,14 @@
+# GitHub actions only; the portal's npm dependencies are updated by hand with the code
+# that uses them. Updates hold back releases (release:none) until someone decides.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    labels: [release:none]
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
