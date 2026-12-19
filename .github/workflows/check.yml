@@ -65,8 +65,25 @@ jobs:
       - name: Build
         if: steps.portal.outputs.present == 'true'
         run: npm run build --if-present
-      - name: Tests (fake Foundry, no network)
+      # The LDAP tests start their own slapd (test/fixtures/ldap) on a free local port,
+      # with its configuration in a temporary folder: Ubuntu's AppArmor profile for slapd
+      # would refuse that folder, and the packaged server is not used.
+      - name: slapd for the LDAP fixture
         if: steps.portal.outputs.present == 'true'
+        run: |
+          echo "slapd slapd/no_configuration boolean true" | sudo debconf-set-selections
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends slapd ldap-utils
+          sudo systemctl disable --now slapd || true
+          if [ -f /etc/apparmor.d/usr.sbin.slapd ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.slapd || true
+          fi
+          /usr/sbin/slapd -VV 2>&1 | head -n 2
+      - name: Tests (fake Foundry, LDAP fixture, no network)
+        if: steps.portal.outputs.present == 'true'
+        env:
+          # A missing slapd fails the run instead of skipping the LDAP tests.
+          TABLETOP_TEST_LDAP: "1"
         run: npm test
 
   workflows:
