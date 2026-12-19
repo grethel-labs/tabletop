@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Tries the image with Docker the way it must run: as UID 1000, sealed (read-only root,
+# no capabilities, no network), with the throwaway settings of OpsTend's sandbox.
+#
+#   scripts/ci-container.sh IMAGE [stub]
+#
+# "stub" when the image holds scripts/stub-portal: it then also loads a stand-in table
+# whose process ignores SIGTERM, to try the stop with a child process.
+set -euo pipefail
+
+IMAGE=${1:?usage: ci-container.sh IMAGE [stub]}
+STUB=${2:-}
+HERE=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=scripts/lib.sh
+. "$HERE/lib.sh"
+P=tabletop-ci
+SEALED=(--read-only "--tmpfs=/tmp:rw,size=64m" --cap-drop=ALL --security-opt=no-new-privileges
+        --network none --memory=1536m --pids-limit=1024)
+
+cleanup() {
+  docker rm -f "$P" "$P-twin" "$P-bad" "$P-export" >/dev/null 2>&1 || true
+  docker volume rm -f "$P-data" "$P-cache" "$P-twin-data" "$P-twin-cache" >/dev/null 2>&1 || true
+  if [ -n "${WORK:-}" ]; then rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+cleanup
+WORK=$(mktemp -d)
+
+# --- The image itself -------------------------------------------------------------
+[ "$(docker image inspect -f '{{.Config.User}}' "$IMAGE")" = 1000:1000 ] || fail "the image does not run as 1000:1000"
+ok "runs as 1000:1000"
+entry=$(docker image inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")
+[ "$entry" = '["/usr/bin/tini","-g","--"]' ] || fail "entrypoint is $entry, not tini"
+ok "tini is PID 1 and signals the whole process group"
+for label in source revision version; do
+  value=$(docker image inspect -f "{{index .Config.Labels \"org.opencontainers.image.$label\"}}" "$IMAGE")
+  [ -n "$value" ] || fail "label org.opencontainers.image.$label is missing"
+done
+[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$IMAGE")" = https://github.com/grethel-labs/tabletop ] \
+  || fail "label org.opencontainers.image.source is not the repository"
+ok "labels source, revision and version"
+if docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" \
+    | grep -v -E '^(PATH|NODE_ENV|TABLETOP_DATA_DIR|TABLETOP_CACHE_DIR)=' | grep -q .; then
+  fail "the image sets environment variables beyond PATH, NODE_ENV and the two folders"
+fi
+ok "no setting is baked into the image's environment"
+
+docker create --name "$P-export" "$IMAGE" >/dev/null
+docker export "$P-export" | tar -t > "$WORK/files"
+docker rm "$P-export" >/dev/null
+if grep -E -i '(^|/)(foundryvtt[^/]*|resources/app)(/|$)|(^|/)license\.json$|(^|/)options\.json$|\.(pem|key)$' "$WORK/files" \
+    | grep -v -E '^(usr/share|etc/ssl|usr/lib/ssl)/|^app/node_modules/'; then
+  fail "the image holds files of Foundry, a license or a key (above)"
+fi
+for path in app/dist/main.js app/package.json app/node_modules/ usr/local/bin/node usr/bin/tini; do
+  grep -q -x "$path" "$WORK/files" || fail "$path is missing"
+done
+for path in app/src/ app/test/ app/spike/ app/.git/; do
+  if grep -q -x "$path" "$WORK/files"; then fail "$path is in the image"; fi
+done
+ok "no Foundry, no license, no key; the built portal without its sources and tests"
+
+# --- Sealed, with the sandbox's settings ----------------------------------------------
+sandbox_env "$WORK/sandbox.env"
+extra=()
+[ "$STUB" = stub ] && extra=(--env TABLETOP_STUB_TABLE=1)
+docker run --detach --name "$P" "${SEALED[@]}" \
+  --volume "$P-data:/data" --volume "$P-cache:/data/cache" \
+  --env-file "$WORK/sandbox.env" "${extra[@]}" "$IMAGE" >/dev/null
+wait_healthy docker "$P" 120
+ok "sealed, with OpsTend's sandbox settings (no public_url, no Directory, no internet): /healthz answers"
+docker logs "$P" 2>&1 | grep -q 'listening on :8080' || fail "the log does not say 'listening on :8080'"
+ok "the log says it listens"
+while IFS='=' read -r _ value; do
+  if docker logs "$P" 2>&1 | grep -q -F "$value"; then fail "a secret value is in the log"; fi
+done < "$WORK/sandbox.env"
+ok "no setting value in the log"
+[ "$(docker exec "$P" id -u)" = 1000 ] || fail "the process does not run as 1000"
+if docker top "$P" -o pid,stat,args | awk 'NR > 1 && $2 ~ /Z/' | grep -q .; then fail "a zombie process"; fi
+if [ "$STUB" = stub ]; then
+  [ "$(docker top "$P" -o args | grep -c -- '-e process.on')" = 1 ] || fail "the stand-in table does not run"
+fi
+
+# --- Stop -----------------------------------------------------------------------------
+start=$(date +%s)
+docker stop --time 35 "$P" >/dev/null
+took=$(( $(date +%s) - start ))
+code=$(docker inspect -f '{{.State.ExitCode}}' "$P")
+[ "$code" = 0 ] || { docker logs "$P" >&2; fail "stopped with exit code $code"; }
+[ "$took" -le 30 ] || fail "the stop took ${took} s"
+ok "SIGTERM: exit 0 after ${took} s${STUB:+, with a table process that ignores SIGTERM}"
+
+# Data written before the stop is still there for the next start.
+docker run --rm --volume "$P-data:/data" --entrypoint /bin/sh "$IMAGE" -c 'test -d /data/portal' \
+  || fail "the data volume holds no portal folder"
+docker rm "$P" >/dev/null
+docker run --detach --name "$P" "${SEALED[@]}" --volume "$P-data:/data" --volume "$P-cache:/data/cache" \
+  --env-file "$WORK/sandbox.env" "$IMAGE" >/dev/null
+wait_healthy docker "$P" 120
+docker stop --time 35 "$P" >/dev/null
+ok "starts again on its own data"
+
+# --- Writes nothing outside /data and /tmp ---------------------------------------------
+docker run --detach --name "$P-twin" "--tmpfs=/tmp:rw,size=64m" --cap-drop=ALL --security-opt=no-new-privileges \
+  --network none --volume "$P-twin-data:/data" --volume "$P-twin-cache:/data/cache" \
+  --env-file "$WORK/sandbox.env" "$IMAGE" >/dev/null
+wait_healthy docker "$P-twin" 120
+sleep 5
+changed=$(docker diff "$P-twin")
+[ -z "$changed" ] || { echo "$changed" >&2; fail "it wrote outside /data and /tmp (above)"; }
+ok "with a writable root it still writes only to /data and /tmp"
+
+# --- Invalid configuration --------------------------------------------------------------
+grep -v '^TABLETOP_ADMIN_PASSWORD=' "$WORK/sandbox.env" > "$WORK/bad.env"
+set +e
+docker run --name "$P-bad" "${SEALED[@]}" --env-file "$WORK/bad.env" "$IMAGE" > "$WORK/bad.log" 2>&1
+code=$?
+set -e
+[ "$code" = 2 ] || { cat "$WORK/bad.log" >&2; fail "without admin_password the exit code is $code, not 2"; }
+grep -q admin_password "$WORK/bad.log" || fail "the message does not name admin_password"
+while IFS='=' read -r _ value; do
+  if grep -q -F "$value" "$WORK/bad.log"; then fail "a secret value is in the message"; fi
+done < "$WORK/bad.env"
+ok "without admin_password: exit 2, the setting named, no value shown"
+
+printf '\nall image checks passed\n'
