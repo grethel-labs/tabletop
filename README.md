@@ -1,0 +1,113 @@
+# tabletop
+
+**A campaign portal for Foundry VTT in a fleet run by OpsTend: the group signs in with the
+account it already has, sees its campaigns, loads one onto a table and joins with one
+click.**
+
+The portal runs the owner's own Foundry VTT: it downloads the release with the owner's
+foundryvtt.com account, runs one Foundry process per license key (a *table*), and lets
+members of a Directory group load their campaign onto a free table. Nobody needs a
+Foundry password: the portal signs people into the world as themselves. No Foundry file,
+no game content and no license is in this repository or in any of its releases.
+
+**Status: in development, no release.** The portal is being written
+([plan](docs/superpowers/plans/2026-12-12-portal.md)); the delivery around it (image,
+OpsTend adapter, host installer, LXC and VM builds, releases) exists and is tried in CI
+with a stand-in portal (`scripts/stub-portal`). Nothing has run on a fleet yet.
+
+[Design](docs/design-delivery.md) · [OpsTend adapter](integration/opstend/README.md) ·
+[Host install](docs/install-host.md) · [Container](docs/container.md) ·
+[Releasing](docs/releasing.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+
+## What it is for
+
+- **Sign in with the fleet's account.** By password against the Directory (FreeIPA,
+  LDAPS only) or through the fleet's sign-in service (OpenID Connect). Only members of
+  one Directory group (`tabletop` by default) get in, both ways; membership is checked
+  again while they play.
+- **Campaigns and tables.** Members create campaigns, add other members, load a campaign
+  onto a free table and join from the browser. A loaded table is not taken from the
+  people playing on it; the admin can unload it.
+- **One license key, one table.** Each key runs in exactly one place. The owner accepts
+  Foundry's license agreement on the admin page; the portal never accepts it alone.
+- **An emergency admin.** `admin` with a password of its own, for when the Directory or
+  the sign-in service is down.
+
+## What exists
+
+| Path | What it is |
+| --- | --- |
+| [`spike/`](spike/), [`docs/foundry-contract.md`](docs/foundry-contract.md) | how the portal drives Foundry 14.371, tried against the real release |
+| [`container/`](container/) | the image `ghcr.io/grethel-labs/tabletop`: Debian 13, Node.js 24.24.0, UID 1000, read-only root, `/data`, `tini` ([container.md](docs/container.md)) |
+| [`integration/opstend/`](integration/opstend/) | the OpsTend adapter, one service `portal` with `uses: directory` |
+| [`bin/service`](bin/service) | the host installer for Debian 13 under systemd ([install-host.md](docs/install-host.md)) |
+| [`scripts/`](scripts/) | the host bundle, the LXC template and VM image builds, and the CI trials of each |
+| [`.github/workflows/`](.github/workflows/) | checks on every pull request, releases by label ([releasing.md](docs/releasing.md)) |
+
+## Run it
+
+**With OpsTend** (the intended way): OpsTend finds tabletop in its list of services once a
+release exists. Install it, then do the owner's steps in
+[integration/opstend/README.md](integration/opstend/README.md): publish the port under a
+host name for your address ranges, add the sign-in host to the allowed hosts, make the
+group in the Directory panel and the sign-in client with the identity service.
+
+**On a Debian 13 host, LXC or VM:** download the bundle of a release, write the settings
+and run the installer:
+
+```bash
+tar -xzf tabletop-<version>.tar.gz
+cd tabletop-<version>
+cp examples/tabletop.env my.env   # replace every FAKE value
+sudo bin/service apply --config my.env
+bin/service health
+```
+
+Each release also has a Proxmox LXC template and a cloud VM image with the release
+installed and no settings ([install-host.md](docs/install-host.md)).
+
+**As a container:** see [container.md](docs/container.md).
+
+## Settings
+
+Every setting is the environment variable `TABLETOP_<NAME>`. Under OpsTend they are the
+application's settings and the Directory comes from OpsTend.
+
+| Name | Default | What it is |
+| --- | --- | --- |
+| `license_keys` | – | Foundry license keys, comma-separated; one table per key (secret) |
+| `foundry_username`, `foundry_password` | – | the foundryvtt.com account that downloads the release (secret) |
+| `foundry_version` | `14.371` | the Foundry build |
+| `admin_password` | – | the emergency admin `admin`, at least 16 characters (secret) |
+| `portal_key` | – | root of sessions and derived passwords, at least 16 characters (secret; OpsTend makes it) |
+| `public_url` | – | the address people open, `https://…`; needed for OpenID Connect |
+| `group` | `tabletop` | the Directory group whose members may sign in |
+| `trusted_proxies` | – | CIDRs of the reverse proxy whose forwarded headers are believed |
+| `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | – | from the identity service's `client-key-add` |
+| `ldap_url`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_user_base`, `ldap_group_base`, `ldap_ca` | – | Directory access outside OpsTend; `ldaps://` only, `ldap_ca` is PEM text or a path |
+| `membership_refresh_minutes` | `15` | how often membership is checked again |
+| `port` | `8080` | plain HTTP |
+
+## Tried and not tried
+
+Tried in CI on every pull request, with fake settings and the stand-in portal:
+
+- the image on amd64 and arm64: sealed as OpsTend's sandbox runs it (read-only, no
+  capabilities, no network, throwaway secrets), `/healthz`, no secret in the log, stop
+  within 30 s with a child process that ignores `SIGTERM`, a restart on the same data,
+  writes only to `/data` and `/tmp`, exit 2 for an invalid setting; under rootless Podman
+  with OpsTend's options, and a one-off command beside it the way OpsTend runs actions;
+- the adapter against OpsTend 1.66.1's adapter schema and the design's interfaces;
+- `bin/service` on amd64 and arm64 as root under systemd: install, again unchanged,
+  health, status, backup and restore, an unhealthy upgrade that goes back, stop with no
+  process left, destroy and purge;
+- the LXC template built; the VM image built and **booted in CI's QEMU** with cloud-init
+  settings until `/healthz` answers. The VM image has not been booted on Proxmox.
+
+Not tried: the real portal in any of these (it is not merged yet), a release, OpsTend
+finding and installing tabletop, and anything on the real fleet.
+
+## Licence
+
+Apache-2.0 ([LICENSE](LICENSE)). Foundry Virtual Tabletop is a product of Foundry Gaming
+LLC under its own license; tabletop contains none of it and needs your own license key.
