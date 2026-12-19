@@ -20,15 +20,17 @@ RUN set -eu; \
     apt-get update -q; \
     apt-get install -y -q --no-install-recommends ca-certificates curl xz-utils; \
     rm -rf /var/lib/apt/lists/*
-COPY container/node.sha256 /tmp/node.sha256
+WORKDIR /tmp/node
+COPY container/node.sha256 node.sha256
 RUN set -eu; \
     case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) echo "no Node.js for $TARGETARCH"; exit 1 ;; esac; \
     file="node-v${NODE_VERSION}-linux-${arch}.tar.xz"; \
-    curl --fail --silent --show-error --location --proto '=https' -o "/tmp/$file" "https://nodejs.org/dist/v${NODE_VERSION}/$file"; \
-    (cd /tmp && grep "  $file\$" node.sha256 | sha256sum --check --strict); \
+    curl --fail --silent --show-error --location --proto '=https' -o "$file" "https://nodejs.org/dist/v${NODE_VERSION}/$file"; \
+    grep "  $file\$" node.sha256 > "$file.sha256"; \
+    sha256sum --check --strict "$file.sha256"; \
     mkdir /opt/node; \
-    tar -xJf "/tmp/$file" -C /opt/node --strip-components=1; \
-    rm "/tmp/$file"
+    tar -xJf "$file" -C /opt/node --strip-components=1; \
+    rm "$file"
 ENV PATH=/opt/node/bin:$PATH
 WORKDIR /src
 COPY package.json package-lock.json ./
