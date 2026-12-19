@@ -3,8 +3,10 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { Config, OidcConfig } from "../src/config.ts";
 import { LdapUnavailable } from "../src/auth/ldap.ts";
-import { admitOidc, oidcFinish, oidcStart, oidcWarnings, OidcRefused, type OidcClaims } from "../src/auth/oidc.ts";
-import { CLIENT_ID, CLIENT_SECRET, HS_CLIENT_ID, REDIRECT_URI, startOidcProvider, type OidcFixture } from "./fixtures/oidc-provider.ts";
+import { admitOidc, oidcFinish, oidcStart, oidcWarnings, OidcRefused, OidcUnavailable, type OidcClaims, type OidcOptions } from "../src/auth/oidc.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { CLIENT_ID, CLIENT_SECRET, ES_CLIENT_ID, HS_CLIENT_ID, REDIRECT_URI, startOidcProvider, type OidcFixture } from "./fixtures/oidc-provider.ts";
 
 const INSECURE = { insecure: true };
 const LDAP = { url: "ldaps://x", ca: "", bindDn: "", bindPassword: "", userBase: "", groupBase: "" };
@@ -22,12 +24,12 @@ describe("OIDC", () => {
     await fx?.stop();
   });
 
-  const signIn = async (as: string, cfg: OidcConfig = oidc, tweak?: (saved: Awaited<ReturnType<typeof oidcStart>>) => void) => {
+  const signIn = async (as: string, cfg: OidcConfig = oidc, tweak?: (saved: Awaited<ReturnType<typeof oidcStart>>) => void, o = INSECURE as OidcOptions) => {
     fx.loginAs = as;
     const started = await oidcStart(cfg, REDIRECT_URI, INSECURE);
     const callback = await fx.browse(started.url);
     tweak?.(started);
-    return oidcFinish(cfg, callback, started, INSECURE);
+    return oidcFinish(cfg, callback, started, o);
   };
 
   test("oidcStart: PKCE S256, scopes, state, nonce and the redirect uri", async () => {
@@ -88,7 +90,65 @@ describe("OIDC", () => {
   });
 
   test("oidcStart over http is refused unless the test option is set", async () => {
-    await assert.rejects(oidcStart(oidc, REDIRECT_URI));
+    await assert.rejects(oidcStart(oidc, REDIRECT_URI), (e) => e instanceof OidcUnavailable && /OAUTH_HTTP_REQUEST_FORBIDDEN/.test(e.message));
+  });
+
+  test("a token signed ES256 signs in", async () => {
+    assert.deepEqual(await signIn("alice", { ...oidc, clientId: ES_CLIENT_ID }), { uid: "alice", name: "Alice Archer", groups: ["tabletop"] });
+  });
+
+  // Alters the signature of the ID token in the token endpoint's answer.
+  const tamper = (): typeof fetch => async (input, init) => {
+    const res = await fetch(input, init);
+    if (!String((input as Request).url ?? input).endsWith("/token")) return res;
+    const body = (await res.json()) as { id_token: string };
+    const [h, p, sig] = body.id_token.split(".");
+    body.id_token = [h, p, (sig![0] === "A" ? "B" : "A") + sig!.slice(1)].join(".");
+    return new Response(JSON.stringify(body), { status: res.status, headers: res.headers });
+  };
+
+  test("oidcFinish refuses an ID token with a tampered signature (RS256 and ES256)", async () => {
+    await assert.rejects(signIn("alice", oidc, undefined, { ...INSECURE, fetch: tamper() }), OidcRefused);
+    await assert.rejects(signIn("alice", { ...oidc, clientId: ES_CLIENT_ID }, undefined, { ...INSECURE, fetch: tamper() }), OidcRefused);
+    // The same flow untouched works, so the refusal above is the signature.
+    assert.equal((await signIn("alice")).uid, "alice");
+  });
+
+  test("a provider that cannot be reached is OidcUnavailable, in both calls", async () => {
+    const dead = createServer();
+    await new Promise<void>((r) => dead.listen(0, "127.0.0.1", r));
+    const issuer = `http://127.0.0.1:${(dead.address() as AddressInfo).port}/`;
+    await new Promise<void>((r) => dead.close(() => r()));
+    const cfg = { ...oidc, issuer };
+    const saved = { state: "s", verifier: "v".repeat(43), nonce: "n" };
+    await assert.rejects(oidcStart(cfg, REDIRECT_URI, INSECURE), OidcUnavailable);
+    await assert.rejects(oidcFinish(cfg, `${REDIRECT_URI}?code=c&state=s`, saved, INSECURE), OidcUnavailable);
+  });
+
+  test("a provider whose metadata names another issuer is OidcUnavailable, without the body in the message", async () => {
+    const liar = createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ issuer: "http://elsewhere.test/", authorization_endpoint: "http://elsewhere.test/auth", token_endpoint: "http://elsewhere.test/token", secret_marker: "LEAKME" }));
+    });
+    await new Promise<void>((r) => liar.listen(0, "127.0.0.1", r));
+    try {
+      const cfg = { ...oidc, issuer: `http://127.0.0.1:${(liar.address() as AddressInfo).port}/` };
+      await assert.rejects(oidcStart(cfg, REDIRECT_URI, INSECURE), (e) => e instanceof OidcUnavailable && !/LEAKME|elsewhere/.test(e.message));
+    } finally {
+      liar.closeAllConnections();
+      await new Promise<void>((r) => liar.close(() => r()));
+    }
+  });
+
+  test("a refusal's message has the library's code and no secret", async () => {
+    await assert.rejects(signIn("alice", { ...oidc, clientId: HS_CLIENT_ID }), (e) => e instanceof OidcRefused && /OAUTH_/.test(e.message) && !e.message.includes(CLIENT_SECRET));
+  });
+
+  test("discovery is cached per issuer: a second call makes no discovery request", async () => {
+    await oidcStart(oidc, REDIRECT_URI, INSECURE);
+    const seen = fx.discoveryRequests();
+    await oidcStart(oidc, REDIRECT_URI, INSECURE);
+    assert.equal(fx.discoveryRequests(), seen);
   });
 
   test("the callback cannot be replayed", async () => {
@@ -162,6 +222,13 @@ describe("admitOidc and reserved uids (R25)", () => {
       assert.equal(await admitOidc(cfgOf(), c, throwing), null);
     });
   }
+  test("a token uid that differs from the Directory's uid in case is refused", async () => {
+    const exact = { isMember: async (_l: unknown, _g: string, uid: string) => uid === "bob" };
+    assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), { uid: "Bob", name: "x" }, exact), null);
+    assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), { uid: " bob", name: "x" }, exact), null);
+    assert.equal((await admitOidc(cfgOf({ ldap: LDAP }), { uid: "bob", name: "x" }, exact))?.uid, "bob");
+  });
+
   test("an empty uid is refused", async () => {
     assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), { uid: " ", name: "x" }, throwing), null);
   });

@@ -6,7 +6,10 @@ import type { Person } from "../rules.ts";
 import { isReservedUid } from "./admin.ts";
 import { ldapIsMember } from "./ldap.ts";
 
+// The callback is not acceptable: sign nobody in.
 export class OidcRefused extends Error {}
+// The provider could not be reached or is not the issuer we were given: the web layer answers 503.
+export class OidcUnavailable extends Error {}
 
 export interface OidcSaved {
   state: string;
@@ -18,29 +21,54 @@ export interface OidcClaims {
   name: string;
   groups?: string[];
 }
-// `insecure` allows an http issuer. Tests set it; production code never does.
+// `insecure` allows an http issuer and `fetch` replaces the HTTP client; tests set them,
+// production code never does.
 export interface OidcOptions {
   insecure?: boolean;
+  fetch?: typeof fetch;
 }
 
 const SCOPE = "openid profile email";
 const ALGS = ["RS256", "ES256"];
+const DISCOVERY_TTL_MS = 5 * 60_000;
 
-// Discovery, then the client's ID token algorithm: RS256 when the provider offers it, else ES256.
-// openid-client rejects an ID token signed with any other algorithm, HS256 and `none` included.
+// What an error says without its body: names and oauth4webapi's own codes (invalid_grant,
+// OAUTH_JWT_UNEXPECTED_ALG ...), never a token, code or secret.
+function describe(e: unknown): string {
+  if (!(e instanceof Error)) return "error";
+  const x = e as Error & { code?: unknown; error?: unknown };
+  return [e.name, x.code, x.error].filter((v): v is string => typeof v === "string" && v !== "").join(" ");
+}
+
+// Only successful discoveries are kept, per issuer and per `insecure`, for a few minutes.
+const discovered = new Map<string, { meta: client.ServerMetadata; until: number }>();
+
+// The ID token must be signed RS256 or ES256, whatever the provider advertises; openid-client
+// refuses every other algorithm (HS256, none) and, with non-repudiation checks on, verifies the
+// signature against the provider's keys.
 async function discover(cfg: OidcConfig, o?: OidcOptions): Promise<client.Configuration> {
   const execute = o?.insecure ? [client.allowInsecureRequests] : [];
-  const found = await client.discovery(new URL(cfg.issuer), cfg.clientId, cfg.clientSecret, undefined, { execute });
-  const offered = found.serverMetadata().id_token_signing_alg_values_supported ?? [];
-  const alg = ALGS.find((a) => offered.includes(a));
-  if (!alg) throw new OidcRefused("the provider signs ID tokens with neither RS256 nor ES256");
+  const key = `${o?.insecure ? "insecure " : ""}${cfg.issuer}`;
+  let meta = discovered.get(key);
+  if (!meta || meta.until < Date.now()) {
+    try {
+      const found = await client.discovery(new URL(cfg.issuer), cfg.clientId, cfg.clientSecret, undefined, { execute });
+      meta = { meta: found.serverMetadata(), until: Date.now() + DISCOVERY_TTL_MS };
+    } catch (e) {
+      throw new OidcUnavailable(`the sign-in provider cannot be used: ${describe(e)}`);
+    }
+    discovered.set(key, meta);
+  }
   const config = new client.Configuration(
-    found.serverMetadata(),
+    meta.meta,
     cfg.clientId,
-    { client_secret: cfg.clientSecret, id_token_signed_response_alg: alg },
+    // The type says string; oauth4webapi checks `includes` on an array just the same.
+    { client_secret: cfg.clientSecret, id_token_signed_response_alg: ALGS as unknown as string },
     client.ClientSecretBasic(cfg.clientSecret),
   );
   for (const e of execute) e(config);
+  client.enableNonRepudiationChecks(config);
+  if (o?.fetch) config[client.customFetch] = o.fetch;
   return config;
 }
 
@@ -81,8 +109,9 @@ export async function oidcFinish(
     });
     claims = tokens.claims();
   } catch (e) {
-    // The message names what failed; it never carries a code, token or secret of ours.
-    throw new OidcRefused(`the provider's answer was refused: ${e instanceof Error ? e.name : "error"}`);
+    // The provider did not answer at all: not the person's fault.
+    if (e instanceof TypeError && !("code" in e)) throw new OidcUnavailable(`the sign-in provider cannot be reached: ${describe(e)}`);
+    throw new OidcRefused(`the provider's answer was refused: ${describe(e)}`);
   }
   const uid = claims?.preferred_username;
   if (typeof uid !== "string" || uid.trim() === "") throw new OidcRefused("the token has no preferred_username");
@@ -107,7 +136,7 @@ export async function admitOidc(
   const uid = claims.uid.trim();
   if (uid === "" || isReservedUid(uid)) return null;
   const ok = cfg.ldap
-    ? await deps.isMember(cfg.ldap, cfg.group, claims.uid)
+    ? await deps.isMember(cfg.ldap, cfg.group, claims.uid) // exact uid: ldapIsMember compares byte for byte
     : (claims.groups?.includes(cfg.group) ?? false);
   return ok ? { uid: claims.uid, name: claims.name, admin: false } : null;
 }

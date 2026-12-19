@@ -81,6 +81,14 @@ describe("LDAP", { skip }, () => {
     assert.equal(await ldapIsMember(cfg, "other", "carol"), true);
   });
 
+  test("ldapIsMember: only the exact uid, not a case or space variant", async () => {
+    assert.equal(await ldapIsMember(cfg, "tabletop", "bob"), true);
+    assert.equal(await ldapIsMember(cfg, "tabletop", "BOB"), false);
+    assert.equal(await ldapIsMember(cfg, "tabletop", "Bob"), false);
+    assert.equal(await ldapIsMember(cfg, "tabletop", " bob"), false);
+    assert.equal(await ldapIsMember(cfg, "tabletop", "bob "), false);
+  });
+
   test("a wrong service password is LdapUnavailable, not a refusal", async () => {
     const bad = { ...cfg, bindPassword: "wrong" };
     await assert.rejects(ldapSignIn(bad, "tabletop", "alice", "alice-test-password"), LdapUnavailable);

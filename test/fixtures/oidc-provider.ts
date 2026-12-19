@@ -25,6 +25,7 @@ export const REDIRECT_URI = "http://portal.test/signin/oidc/callback";
 export const CLIENT_ID = "tabletop";
 export const CLIENT_SECRET = "oidc-test-client-secret-0123456789";
 export const HS_CLIENT_ID = "tabletop-hs";
+export const ES_CLIENT_ID = "tabletop-es";
 
 type Account = { sub: string; name: string; preferred_username: string; groups?: string[] };
 
@@ -45,6 +46,7 @@ export interface OidcFixture {
   loginAs: string;
   // Plays the browser: follows the authorization url through the provider's login and consent
   // and returns the url the browser would be sent back to (the portal's callback, with the code).
+  discoveryRequests(): number;
   browse(authorizationUrl: string): Promise<string>;
   stop(): Promise<void>;
 }
@@ -69,6 +71,15 @@ export async function startOidcProvider(): Promise<OidcFixture> {
         token_endpoint_auth_method: "client_secret_basic",
       },
       {
+        client_id: ES_CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+        redirect_uris: [REDIRECT_URI],
+        response_types: ["code"],
+        grant_types: ["authorization_code"],
+        id_token_signed_response_alg: "ES256",
+        token_endpoint_auth_method: "client_secret_basic",
+      },
+      {
         client_id: HS_CLIENT_ID,
         client_secret: CLIENT_SECRET,
         redirect_uris: [REDIRECT_URI],
@@ -83,10 +94,15 @@ export async function startOidcProvider(): Promise<OidcFixture> {
     pkce: { required: () => true },
     interactions: { url: (_ctx, interaction) => `/interaction/${interaction.uid}` },
     adapter: MemoryAdapter as never,
-    jwks: { keys: [generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "jwk" })].map((k) => ({ ...k, alg: "RS256", use: "sig", kid: "rs" })) },
+    jwks: {
+      keys: [
+        { ...generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "jwk" }), alg: "RS256", use: "sig", kid: "rs" },
+        { ...generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }), alg: "ES256", use: "sig", kid: "es" },
+      ],
+    },
     features: { devInteractions: { enabled: false } },
     conformIdTokenClaims: false,
-    enabledJWA: { idTokenSigningAlgValues: ["RS256", "HS256"] },
+    enabledJWA: { idTokenSigningAlgValues: ["RS256", "ES256", "HS256"] },
     renderError: async (ctx, out) => { ctx.type = "text/plain"; ctx.body = `${out.error}: ${out.error_description ?? ""}`; },
     ttl: Object.fromEntries(["AccessToken", "AuthorizationCode", "IdToken", "Interaction", "Session", "Grant"].map((n) => [n, 300])),
     cookies: { keys: ["oidc-test-cookie-key-0123456789"] },
@@ -98,7 +114,9 @@ export async function startOidcProvider(): Promise<OidcFixture> {
 
   // The stub: whatever interaction is asked for is answered by logging in `loginAs` and granting
   // every scope.
+  let discoveries = 0;
   provider.use(async (ctx, next) => {
+    if (ctx.path.includes(".well-known")) discoveries++;
     const m = /^\/interaction\/([^/]+)$/.exec(ctx.path);
     if (!m) return next();
     const details = await provider.interactionDetails(ctx.req, ctx.res);
@@ -138,6 +156,7 @@ export async function startOidcProvider(): Promise<OidcFixture> {
     issuer,
     get loginAs() { return fx.loginAs; },
     set loginAs(v: string) { fx.loginAs = v; },
+    discoveryRequests: () => discoveries,
     browse,
     stop: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
   };

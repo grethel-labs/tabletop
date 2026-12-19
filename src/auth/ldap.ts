@@ -202,7 +202,9 @@ export async function ldapIsMember(cfg: LdapConfig, group: string, uid: string):
   if (uid === "" || isReservedUid(uid)) return false;
   return asService(cfg, async (c) => {
     const entry = await findUser(c, cfg, uid);
-    if (!entry || isReservedUid(first(entry.uid) ?? "")) return false;
+    // The (uid=...) filter matches case- and space-insensitively; only the same uid, byte for byte, is that person.
+    const found = entry && first(entry.uid);
+    if (!entry || found !== uid || isReservedUid(found)) return false;
     return isMemberOf(c, cfg, group, entry.dn);
   });
 }
