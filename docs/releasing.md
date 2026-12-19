@@ -60,6 +60,7 @@ LXC, VM) and `dry-run-image-amd64`/`-arm64` (`docker save` of the image, zstd).
 
 - Read every job of the run; check the release is not marked as a pre-release
   (`gh release view v<version>`).
+
 - Check the image:
 
   ```bash
@@ -70,6 +71,7 @@ LXC, VM) and `dry-run-image-amd64`/`-arm64` (`docker save` of the image, zstd).
   ```
 
 - Download the files and run `sha256sum -c SHA256SUMS`.
+
 - Copy the image line of the released `opstend-adapter.yaml` back into
   `integration/opstend/adapter.yaml` in a `release:none` pull request, so `main` names the
   released image.
