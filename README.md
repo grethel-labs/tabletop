@@ -1,22 +1,30 @@
-# tabletop
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <img src="assets/brand/logo-light.svg" alt="tabletop by Grethel Labs" width="312">
+  </picture>
+</p>
 
-**A campaign portal for Foundry VTT in a fleet run by OpsTend: the group signs in with the
-account it already has, sees its campaigns, loads one onto a table and joins with one
-click.**
+<p align="center"><b>Foundry VTT campaigns and tables for a fleet run by OpsTend, with the fleet's sign-in.</b></p>
 
-The portal runs the owner's own Foundry VTT: it downloads the release with the owner's
-foundryvtt.com account, runs one Foundry process per license key (a *table*), and lets
-members of a Directory group load their campaign onto a free table. Nobody needs a
-Foundry password: the portal signs people into the world as themselves. No Foundry file,
-no game content and no license is in this repository or in any of its releases.
+The group signs in with the account it already has in the fleet, sees its campaigns, loads
+one onto a table and joins with one click. The portal runs the owner's own Foundry VTT: it
+downloads the release with the owner's foundryvtt.com account, runs one Foundry process per
+license key (a *table*), and lets members of a Directory group load their campaign onto a
+free table. Nobody needs a Foundry password: the portal signs people into the world as
+themselves. No Foundry file, no game content and no license is in this repository or in
+any of its releases.
 
-**Status: in development, no release.** The portal is being written
-([plan](docs/superpowers/plans/2026-12-12-portal.md)); the delivery around it (image,
-OpsTend adapter, host installer, LXC and VM builds, releases) exists and is tried in CI
-with a stand-in portal (`scripts/stub-portal`). Nothing has run on a fleet yet.
+**Status: in development, no release.** The portal's Foundry side (running tables,
+licensing them, keeping each world's users in step with the group) is on `main` and tried
+against Foundry 14.371 ([tried.md](docs/tried.md)); the web portal around it (sign-in,
+campaigns, the HTTP server) is being written ([plan](docs/superpowers/plans/2026-12-12-portal.md)).
+The delivery (image, OpsTend adapter, host installer, LXC and VM builds, releases) exists
+and is tried in CI with a stand-in portal (`scripts/stub-portal`). Nothing has run on a
+fleet yet.
 
-[Design](docs/design-delivery.md) · [OpsTend adapter](integration/opstend/README.md) ·
-[Host install](docs/install-host.md) · [Container](docs/container.md) ·
+[OpsTend adapter](integration/opstend/README.md) · [Host install](docs/install-host.md) ·
+[Container](docs/container.md) · [Design](docs/design-delivery.md) ·
 [Releasing](docs/releasing.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## What it is for
@@ -104,10 +112,24 @@ Tried in CI on every pull request, with fake settings and the stand-in portal:
 - the LXC template built; the VM image built and **booted in CI's QEMU** with cloud-init
   settings until `/healthz` answers. The VM image has not been booted on Proxmox.
 
-Not tried: the real portal in any of these (it is not merged yet), a release, OpsTend
+Not tried: the real portal in any of these (it has no server and no build yet), a release, OpsTend
 finding and installing tabletop, and anything on the real fleet.
+
+## Security
+
+Secrets (license keys, the Foundry account, the admin password, the portal key, the OIDC
+secret) come only from settings at run time and never appear in a log, an error, the
+image or a release file. The image runs without root, capabilities or a writable root
+file system. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) says.
+
+## Releases
+
+Releases are made by [release.yml](.github/workflows/release.yml) from the pull requests'
+Conventional Commit titles and `release:*` labels: a signed multi-arch image, the OpsTend
+adapter pinned by digest, the host bundle, the LXC template and the VM image
+([releasing.md](docs/releasing.md)). There is no release yet.
 
 ## Licence
 
-Apache-2.0 ([LICENSE](LICENSE)). Foundry Virtual Tabletop is a product of Foundry Gaming
+Apache-2.0 ([LICENSE](LICENSE)); the marks are described in [branding.md](docs/branding.md). Foundry Virtual Tabletop is a product of Foundry Gaming
 LLC under its own license; tabletop contains none of it and needs your own license key.

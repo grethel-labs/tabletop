@@ -57,7 +57,7 @@ portal reads itself. See [integration/opstend/README.md](../integration/opstend/
 ## Tried
 
 In CI on every pull request, on amd64 and arm64 runners, with fake settings and, until the
-portal is merged, the stand-in `scripts/stub-portal`
+portal has a `build` script, the stand-in `scripts/stub-portal`
 ([ci-container.sh](../scripts/ci-container.sh), [ci-podman.sh](../scripts/ci-podman.sh)):
 
 - runs as 1000:1000 under `tini`, with the OCI labels `source`, `revision` and `version`;
@@ -74,4 +74,4 @@ portal is merged, the stand-in `scripts/stub-portal`
   OpsTend runs actions (`--userns=container:`, `--volumes-from`), which sees `/data`
   writable as UID 1000.
 
-Not tried: the real portal in the image (not merged yet), and the image on a fleet.
+Not tried: the real portal in the image (it has no server and no build yet), and the image on a fleet.
