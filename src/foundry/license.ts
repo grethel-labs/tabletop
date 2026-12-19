@@ -1,0 +1,100 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Layout } from "../layout.ts";
+import type { Release } from "./release.ts";
+import type { Table } from "./table.ts";
+
+// Table licenses and the EULA. Foundry keeps a table's license in Config/license.json: the key
+// first, a signature once the EULA is agreed. The portal applies each table's own key and signs
+// the EULA only after the admin has accepted this text of it. Nothing here logs or returns a key.
+
+export type LicenseState = "none" | "needs-eula" | "signed";
+
+export interface LicenseResult {
+  state: LicenseState;
+  error?: string;
+}
+
+const FORM = { "content-type": "application/x-www-form-urlencoded", origin: "http://localhost" };
+
+// Read from Config/license.json; its content is never returned.
+export function licenseState(table: Table): LicenseState {
+  const file = resolve(table.dir, "Config/license.json");
+  if (!existsSync(file)) return "none";
+  let data: { license?: unknown; signature?: unknown };
+  try {
+    data = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return "none";
+  }
+  if (typeof data?.license !== "string" || data.license === "") return "none";
+  return typeof data.signature === "string" && data.signature !== "" ? "signed" : "needs-eula";
+}
+
+// POST /play/<n>/license {licenseKey}. The table must be running.
+export async function applyKey(table: Table, key: string): Promise<void> {
+  const res = await table.request("/license", { method: "POST", headers: FORM, body: new URLSearchParams({ licenseKey: key }).toString() });
+  if (res.status >= 400 || licenseState(table) !== "needs-eula") {
+    throw new Error(`table ${table.n} did not take its license key (answer ${res.status})`);
+  }
+}
+
+// The agree POST (anything without "decline"). The table must be running and hold a key.
+export async function signEula(table: Table): Promise<void> {
+  const res = await table.request("/license", { method: "POST", headers: FORM, body: new URLSearchParams({ agree: "on" }).toString() });
+  if (res.status >= 400 || licenseState(table) !== "signed") {
+    throw new Error(`table ${table.n} did not sign the EULA (answer ${res.status})`);
+  }
+}
+
+// The EULA text of a release: its license.html.
+export function eulaText(release: Release): string {
+  return readFileSync(resolve(release.dir, "license.html"), "utf8");
+}
+
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+const eulaFile = (layout: Layout): string => resolve(layout.portal, "eula.json");
+
+export function recordEulaAcceptance(layout: Layout, by: string, text: string): void {
+  const record = { acceptedBy: by, at: new Date().toISOString(), sha256OfLicenseHtml: sha256(text) };
+  const tmp = `${eulaFile(layout)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(record, null, 2));
+  renameSync(tmp, eulaFile(layout));
+}
+
+// False when nothing is recorded or the text's hash differs from the accepted one.
+export function eulaAccepted(layout: Layout, text: string): boolean {
+  try {
+    return JSON.parse(readFileSync(eulaFile(layout), "utf8")).sha256OfLicenseHtml === sha256(text);
+  } catch {
+    return false;
+  }
+}
+
+// The portal-start flow for one table. Never throws: failures come back as `error`, without the key.
+// A signed table is left alone.
+export async function ensureLicense(table: Table, key: string, layout: Layout, eula: string): Promise<LicenseResult> {
+  if (licenseState(table) === "signed") return { state: "signed" };
+  let error: string | undefined;
+  try {
+    await table.start();
+    if (licenseState(table) === "none") await applyKey(table, key);
+    if (licenseState(table) === "needs-eula" && eulaAccepted(layout, eula)) await signEula(table);
+  } catch (err) {
+    error = redact(err instanceof Error ? err.message : String(err), key);
+  } finally {
+    await table.stop().catch((err: unknown) => {
+      error ??= redact(err instanceof Error ? err.message : String(err), key);
+    });
+  }
+  return error === undefined ? { state: licenseState(table) } : { state: licenseState(table), error };
+}
+
+export function redact(message: string, key: string): string {
+  let out = message;
+  for (const secret of new Set([key, key.trim().replace(/-/g, "")])) {
+    if (secret !== "") out = out.split(secret).join("[license key]");
+  }
+  return out;
+}

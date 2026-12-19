@@ -1,0 +1,53 @@
+import type { Campaign, Role } from "./campaigns.ts";
+
+export type Person = { uid: string; name: string; admin: boolean };
+export type TableView = { n: number; campaignId?: string; users: number };
+
+export type LoadDecision = { ok: true } | { ok: false; reason: "not-member" | "in-use" | "loaded-elsewhere" };
+
+// A removed member counts as no member.
+function roleOf(p: Person, c: Campaign): Role | undefined {
+  const role = Object.hasOwn(c.members, p.uid) ? c.members[p.uid] : undefined;
+  return role === "gm" || role === "player" ? role : undefined;
+}
+
+function isMember(p: Person, c: Campaign): boolean {
+  return roleOf(p, c) !== undefined;
+}
+
+export function canSee(p: Person, c: Campaign): boolean {
+  return p.admin || isMember(p, c);
+}
+
+export function canManage(p: Person, c: Campaign): boolean {
+  return p.admin || roleOf(p, c) === "gm";
+}
+
+export function canDelete(p: Person, c: Campaign): boolean {
+  return p.admin || c.owner === p.uid;
+}
+
+export function canLoad(p: Person, c: Campaign, t: TableView, loadedElsewhere: boolean): LoadDecision {
+  if (!p.admin && !isMember(p, c)) return { ok: false, reason: "not-member" };
+  if (loadedElsewhere) return { ok: false, reason: "loaded-elsewhere" };
+  if (t.users > 0 && !p.admin) return { ok: false, reason: "in-use" };
+  return { ok: true };
+}
+
+function memberOfLoaded(p: Person, t: TableView, c?: Campaign): boolean {
+  return c !== undefined && t.campaignId === c.id && isMember(p, c);
+}
+
+export function canUnload(p: Person, t: TableView, c?: Campaign): boolean {
+  return p.admin || (t.users === 0 && memberOfLoaded(p, t, c));
+}
+
+export function canPlay(p: Person, t: TableView, c?: Campaign): boolean {
+  return p.admin || memberOfLoaded(p, t, c);
+}
+
+export function foundryRole(role: Role): 4 | 1 | 0 {
+  if (role === "gm") return 4;
+  if (role === "player") return 1;
+  return 0;
+}

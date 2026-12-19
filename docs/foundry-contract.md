@@ -13,10 +13,13 @@ these again before the new build is allowed.
 
 ## One table
 
-- Start: `node <release>/main.js --dataPath=<table dir> --noupnp [--world=<id>]`.
+- Start: `node <release>/main.js --dataPath=<table dir> --noupnp --noipdiscovery
+  [--world=<id>]`. `--noipdiscovery` must be on the command line: `noIPDiscovery` in
+  `options.json` is ignored (tried: no effect).
 - `<table dir>/Config/options.json`:
   `{"unixSocket": "<table dir>/foundry.sock", "routePrefix": "play/<n>", "upnp": false,
-  "updateChannel": "stable"}`. The portal also sets an admin password (see Setup).
+  "updateChannel": "stable", "passwordSalt": "<64 hex>"}`. The portal also sets an admin
+  password (see Setup).
   `unixSocket` must be in this file; the command line flag is ignored.
 - Foundry then listens on the socket only, mode `srwxr-xr-x`, and opens no TCP port.
 - Ready: `GET /play/<n>/api/status` over the socket answers. A world is loaded only if
@@ -24,18 +27,30 @@ these again before the new build is allowed.
   server without one.
 - Stop: SIGTERM, then remove the socket file after the process exits. Wait up to 15 s,
   then SIGKILL. Live changes are on disk after a SIGTERM exit.
+- Foundry sets its signal handlers only after IP discovery, which takes about 1.5-2 s
+  after the socket first answers (5 s timeout per query). A SIGTERM after that exits with
+  0 and removes the socket. A SIGTERM before that kills the process by the signal (exit
+  code null, signal SIGTERM) and leaves the socket. Both are a clean stop. With
+  `--noipdiscovery` there is no such window (tried right after the first answer: exit 0).
 - One process per data path: a second start fails with "already locked by another
-  process".
+  process". The lock is the directory `Config/options.json.lock`. A stop by signal frees
+  it. After a SIGKILL it blocks the next start until it is 10 s old or removed.
+- A socket file left behind makes the next start fail with `EADDRINUSE`: remove it first.
 
 ## Folders
 
 ```
 <table dir>/Config/options.json        written by the portal
 <table dir>/Config/license.json        written by Foundry (key, then signature)
-<table dir>/Data/systems/dnd5e  ->     shared system folder (symlink)
+<table dir>/Data/systems/dnd5e         the table's own writable copy of the shared system
+<table dir>/Data/modules/<id>          the table's own writable copy of a shared module
 <table dir>/Data/worlds/<id>    ->     campaign world folder (symlink)
 <table dir>/foundry.sock               while running
 ```
+
+Foundry writes to a package's LevelDB compendium packs and locks them while a world runs, so
+a system or module folder cannot be read-only or shared by two running tables (tried,
+`docs/tried.md`).
 
 ## World
 
@@ -55,6 +70,9 @@ these again before the new build is allowed.
 - `passwordSalt`: 64 hex characters, used as text. `password`:
   `pbkdf2(password, passwordSalt, 1000, 64, "sha512")` as hex.
 - Roles: 4 Gamemaster, 1 Player, 0 no access (refused before the password is checked).
+- `name` must be unique in the world: Foundry refuses a second user with the same name
+  ("User names must be unique, but the name ... is already taken."). Tried on create; the
+  same check on rename is read from Foundry's code.
 - Write only while the world is stopped. While it runs, use the socket (below).
 
 ## Join (server-side)
@@ -92,8 +110,9 @@ these again before the new build is allowed.
 
 - `GET /play/<n>/api/status`, no session needed:
   `{"active":true,"version":"14.371","world":"<id>","system":"dnd5e",
-  "systemVersion":"6.1.2","users":<connected>,"uptime":<s>}`; without a world
-  `{"active":false,"version":"14.371"}`.
+  "systemVersion":"6.1.2","users":<connected>,"uptime":<ms>}`; without a world
+  `{"active":false,"version":"14.371"}`. `uptime` is milliseconds since the world was
+  launched.
 - `users` counts signed-in users with an open socket. A socket without a valid session is
   not counted. It rose and fell at once on connect and on a clean disconnect. An unclean
   drop (sleep, lost network) was not tried; with `pingTimeout` 600 s such a player may
@@ -108,11 +127,25 @@ these again before the new build is allowed.
 - Create: `emit("modifyDocument", {type: "User", action: "create", operation: {data:
   [{_id, name, role, password}], keepId: true, modifiedTime: <ms>, render: true}}, ack)`.
   The password is sent in plain text over the local socket; Foundry hashes it. The ack's
-  `result[0]._id` is the new id; errors come as `ack.error`.
+  `result[0]._id` is the new id; errors come as `ack.error`. Other connected players get
+  the change as a `modifyDocument` event without the password (tried).
 - Update (block): `{type: "User", action: "update", operation: {updates: [{_id, role:
   0}], diff: true, modifiedTime: <ms>, render: true}}`. Foundry then disconnects the
   user's open socket ("io server disconnect"), their old session no longer opens `/game`,
   and a new join is refused.
+- Read: `{type: "User", action: "get", operation: {query: {}, broadcast: false}}` from a
+  Gamemaster's socket answers `result` with every user document, `password` and
+  `passwordSalt` as empty strings (tried on 14.371).
+- `flags` given on create are kept: they come back in `get` and are on disk after the stop.
+  An update `{_id, flags: {...}}` with `diff: true` merges into the stored flags (tried on
+  14.371).
+- Update with a password: `{_id, role: 0, password}` blocks the user as above (socket
+  dropped, join refused, also with the new password); `{_id, role: 1, password: <new>}`
+  lets them join with the new password and not the old one. Foundry hashes the password
+  (tried on 14.371).
+- An update that changes nothing answers `result: [{_id}]`; one of an unknown id answers
+  `error.message` "Cannot read properties of undefined (reading '_id')" (tried once on
+  14.371; not in the contract tests).
 - The Gamemaster socket needs a Gamemaster user's session. Use a dedicated portal user
   (role 4), not a person's, or that person shows as online while the portal works.
 
@@ -128,9 +161,12 @@ these again before the new build is allowed.
 ## Setup
 
 - Set an administrator password from a generated secret, so "Return to Setup" is not
-  open. Players never see it. Not tried in the spike: Foundry's code hashes it with
-  `passwordSalt` and writes `Config/admin.txt` (`setAdministratorPassword`); plan 2 tests
-  how to set it before the first start.
+  open. Players never see it. Foundry reads `Config/admin.txt` once at start: the hex of
+  `pbkdf2(password, passwordSalt, 1000, 64, "sha512")`, with `passwordSalt` from
+  `options.json`. Written before the start, it closes setup (tried, `docs/tried.md`):
+  `GET /setup` sends to `/auth`; `POST /auth {adminPassword}` answers 401 for a wrong
+  password and `302 /setup` with an admin `session` for the right one; `POST /setup`
+  without the right `adminPassword` in the body answers 401.
 - Without an admin password every request counts as admin (`authenticateAdmin` returns
   success when none is set), so this is required, not optional.
 - Open question for plan 2: `externalAdminAuth` (off by default) takes the admin identity
@@ -141,10 +177,17 @@ these again before the new build is allowed.
 
 ## Egress
 
-- Run time: `foundryvtt.com` (license signing `/_api/license/sign/`, update check,
-  package auth), `ip.foundryvtt.com` (IP discovery; try the `noIPDiscovery` option).
-- Release download: `foundryvtt.com` (signed URL from `/_api/license/download/` with the
-  account), then `r2.foundryvtt.com` (the zip, URL valid 5 minutes).
-- Systems and modules from GitHub releases: `github.com`, then
-  `release-assets.githubusercontent.com`.
+- Run time: `api.foundryvtt.com` (license signing `/_api/license/sign/`, update check
+  `/_api/license/check/`, package auth; Foundry's code builds these on
+  `https://api.foundryvtt.com`), `ip.foundryvtt.com` (IP discovery; not used with
+  `--noipdiscovery`).
+- Release download by the portal: `foundryvtt.com` with the owner's account (sign-in at
+  `/auth/login/`, then `/releases/download?build=<build>&platform=node&response_type=json`
+  returns `{url}`), then `r2.foundryvtt.com` (the zip at that signed URL, valid about 5
+  minutes). Built against a fake site; not yet tried against the real one.
+- Foundry's own updater uses `api.foundryvtt.com` `/_api/license/download/` instead (it
+  needs a signed license, so it cannot do a first install). The portal does not use it.
+- Systems and modules from GitHub releases: `github.com` (module manifests also on
+  `raw.githubusercontent.com`), then `release-assets.githubusercontent.com` or
+  `objects.githubusercontent.com`.
 - Image build only: `nodejs.org`.

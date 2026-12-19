@@ -7,9 +7,8 @@ the portal goes to `docs/spike-findings.md` in Task 6.
 
 - Foundry 14 refuses to start on Node 22: "Foundry Virtual Tabletop requires Node.js version
   24 or greater". `package.json` declares `>=24.22.3 <25.0.0 || >=26.13.1 <27.0.0`.
-- The spike runs in a disposable unprivileged Debian 13 LXC (VMID 9601, `tabletop-spike`)
-  on cn-0001, on the isolated lab bridge `vmbr9400` (10.94.0.60, NAT out, private ranges
-  dropped). Node 24.24.0 from nodejs.org, checked against `SHASUMS256.txt`.
+- The spike runs in a disposable unprivileged Debian 13 LXC (`tabletop-spike`)
+  on a lab host, on an isolated lab bridge (NAT out, private ranges dropped). Node 24.24.0 from nodejs.org, checked against `SHASUMS256.txt`.
 - Release zip `FoundryVTT-Node-14.371.zip`, 154,257,772 bytes,
   sha256 `023aa83d3dc00af9db1de20653d1317f637fdb80cf33ef0f8885b40cf379c1e7`.
 
