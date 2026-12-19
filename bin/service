@@ -1,0 +1,557 @@
+#!/usr/bin/env bash
+# The service contract: bin/service OPERATION [--config PATH] [--format human|json].
+#
+# validate   check the settings file (changes nothing, connects nowhere)
+# plan       say what apply would download and change (reads this machine only)
+# apply      install this release, Node.js, the user, the unit; start it (root).
+#            --stage: install only, no settings, start nothing (LXC and VM builds)
+# upgrade    apply this release over an installed one; back to the previous release
+#            if it is not healthy (root). The data is backed up first.
+# status     what is installed and whether it runs
+# health     GET /healthz answers {"ok":true}
+# backup     the data, without the cache, to --to FILE or - (root; stops the portal)
+# restore    the data from --from FILE or - (root)
+# destroy    stop and remove it; the data stays unless --purge (root)
+#
+# The settings file is KEY=value lines of TABLETOP_* settings (examples/tabletop.env).
+# apply and upgrade install it as /etc/tabletop/tabletop.env (0600, root).
+# Exit codes: 0 done, 2 invalid settings or arguments, 1 anything else (also an
+# unhealthy portal or an upgrade that went back). Setting values are never printed.
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+OPT=/opt/tabletop
+DATA=/var/lib/tabletop
+ETC=/etc/tabletop
+ENV_FILE=$ETC/tabletop.env
+UNIT_NAME=tabletop.service
+UNIT=/etc/systemd/system/$UNIT_NAME
+BACKUPS=/var/lib/tabletop-backups
+USER_NAME=tabletop
+HEALTH_SECONDS=${TABLETOP_HEALTH_SECONDS:-120}
+
+KNOWN=(LICENSE_KEYS FOUNDRY_USERNAME FOUNDRY_PASSWORD FOUNDRY_VERSION ADMIN_PASSWORD PORTAL_KEY
+       PUBLIC_URL GROUP TRUSTED_PROXIES OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET
+       LDAP_URL LDAP_BIND_DN LDAP_BIND_PASSWORD LDAP_USER_BASE LDAP_GROUP_BASE LDAP_CA
+       MEMBERSHIP_REFRESH_MINUTES PORT)
+LDAP_KEYS=(LDAP_URL LDAP_BIND_DN LDAP_BIND_PASSWORD LDAP_USER_BASE LDAP_GROUP_BASE LDAP_CA)
+OIDC_KEYS=(OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET)
+OPERATIONS=" validate plan apply upgrade status health backup restore destroy "
+
+# --- Output ---------------------------------------------------------------------------
+FORMAT=human
+OPERATION=""
+FIELDS=()  # "key<TAB>json value"
+CHANGES=()
+OUT_FD=1
+
+json_string() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}; s=${s//$'\t'/\\t}
+  printf '"%s"' "$s"
+}
+json_list() {
+  local first=1 item
+  printf '['
+  for item in "$@"; do
+    [ $first = 1 ] || printf ','
+    first=0
+    json_string "$item"
+  done
+  printf ']'
+}
+put() { FIELDS+=("$1"$'\t'"$2"); }
+put_s() { put "$1" "$(json_string "$2")"; }
+changed() { CHANGES+=("$1"); }
+
+finish() { # EXIT_CODE
+  local code=$1 entry key value
+  trap - ERR
+  [ ${#CHANGES[@]} -eq 0 ] || put changes "$(json_list "${CHANGES[@]}")"
+  if [ "$FORMAT" = json ]; then
+    {
+      printf '{"operation":%s,"service":"tabletop","version":%s' "$(json_string "$OPERATION")" "$(json_string "$VERSION")"
+      for entry in "${FIELDS[@]}"; do printf ',%s:%s' "$(json_string "${entry%%$'\t'*}")" "${entry#*$'\t'}"; done
+      printf '}\n'
+    } >&"$OUT_FD"
+  else
+    {
+      printf 'tabletop %s: %s\n' "$VERSION" "$OPERATION"
+      for entry in "${FIELDS[@]}"; do
+        key=${entry%%$'\t'*}; value=${entry#*$'\t'}
+        if [ "$key" = changes ]; then continue; fi
+        value=${value#\"}; value=${value%\"}
+        printf '  %-16s %s\n' "$key" "$value"
+      done
+      for entry in "${CHANGES[@]}"; do printf '  - %s\n' "$entry"; done
+    } >&"$OUT_FD"
+  fi
+  exit "$code"
+}
+invalid() { put_s result invalid_config; put_s error "$1"; finish 2; }
+failed() { put_s result failed; put_s error "$1"; finish 1; }
+on_error() { failed "command failed at line $1 of bin/service"; }
+
+# --- This release ------------------------------------------------------------------------
+release_version() {
+  local v=""
+  if [ -f "$HERE/package.json" ]; then
+    v=$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$HERE/package.json" | head -n 1)
+  fi
+  printf '%s' "${v:-0.0.0-dev}"
+}
+VERSION=$(release_version)
+NODE_SUMS=$HERE/container/node.sha256
+NODE_VERSION=$(sed -n 's/.*node-v\([0-9.]*\)-linux-x64\.tar\.xz$/\1/p' "$NODE_SUMS" | head -n 1)
+node_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo x64 ;;
+    aarch64|arm64) echo arm64 ;;
+    *) failed "no Node.js build for $(uname -m)" ;;
+  esac
+}
+node_archive() { echo "node-v$NODE_VERSION-linux-$(node_arch).tar.xz"; }
+node_sha256() { local a; a=$(node_archive); sed -n "s/^\([0-9a-f]\{64\}\)  $a\$/\1/p" "$NODE_SUMS"; }
+
+# --- Settings ----------------------------------------------------------------------------
+declare -A CFG=()
+read_config() { # PATH
+  local path=$1 line key value n=0 known k problems=()
+  [ -n "$path" ] || invalid "--config PATH is required"
+  [ -f "$path" ] || invalid "the settings file $path does not exist"
+  [ -r "$path" ] || failed "the settings file $path cannot be read"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ ! $line =~ ^([A-Z0-9_]+)=(.*)$ ]]; then
+      invalid "line $n of the settings file is not KEY=value"
+    fi
+    key=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
+    if [[ $key != TABLETOP_* ]]; then problems+=("$key (not a tabletop setting)"); continue; fi
+    key=${key#TABLETOP_}
+    known=0
+    for k in "${KNOWN[@]}"; do if [ "$k" = "$key" ]; then known=1; fi; done
+    if [ $known = 0 ]; then
+      case "$key" in
+        DATA_DIR|CACHE_DIR) problems+=("$(name "$key") (set by the installer)") ;;
+        *) problems+=("TABLETOP_$key (unknown setting)") ;;
+      esac
+      continue
+    fi
+    if [[ $value == *[\"\'\\]* || $value =~ ^[[:space:]] || $value =~ [[:space:]]$ ]]; then
+      problems+=("$(name "$key") (no quotes, backslashes or surrounding spaces)")
+      continue
+    fi
+    CFG[$key]=$value
+  done < "$path"
+  [ ${#problems[@]} -eq 0 ] || invalid "invalid settings: $(join "${problems[@]}")"
+}
+name() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+join() { local IFS=';'; local s="$*"; printf '%s' "${s//;/, }"; }
+has() { [ -n "${CFG[$1]:-}" ]; }
+
+check_config() {
+  local problems=() key any v
+  for key in LICENSE_KEYS FOUNDRY_USERNAME FOUNDRY_PASSWORD; do
+    has "$key" || problems+=("$(name "$key") (required)")
+  done
+  for key in ADMIN_PASSWORD PORTAL_KEY; do
+    v=${CFG[$key]:-}
+    [ ${#v} -ge 16 ] || problems+=("$(name "$key") (at least 16 characters)")
+  done
+  if has PORT; then
+    v=${CFG[PORT]}
+    if [[ ! $v =~ ^[0-9]{1,5}$ ]] || [ "$v" -lt 1 ] || [ "$v" -gt 65535 ]; then problems+=("port (1 to 65535)"); fi
+  fi
+  if has MEMBERSHIP_REFRESH_MINUTES && [[ ! ${CFG[MEMBERSHIP_REFRESH_MINUTES]} =~ ^[1-9][0-9]*$ ]]; then
+    problems+=("membership_refresh_minutes (a whole number of minutes)")
+  fi
+  if has FOUNDRY_VERSION && [[ ! ${CFG[FOUNDRY_VERSION]} =~ ^[0-9]+\.[0-9]+$ ]]; then
+    problems+=("foundry_version (a full build such as 14.371)")
+  fi
+  if has PUBLIC_URL && [[ ! ${CFG[PUBLIC_URL]} =~ ^https?://[^/[:space:]]+/?$ ]]; then
+    problems+=("public_url (https://name, without a path)")
+  fi
+  any=0
+  for key in "${LDAP_KEYS[@]}"; do if has "$key"; then any=1; fi; done
+  if [ $any = 1 ]; then
+    for key in "${LDAP_KEYS[@]}"; do has "$key" || problems+=("$(name "$key") (required with LDAP)"); done
+    if has LDAP_URL && [[ ${CFG[LDAP_URL]} != ldaps://* ]]; then problems+=("ldap_url (ldaps:// only)"); fi
+    if has LDAP_CA; then
+      v=${CFG[LDAP_CA]}
+      if [[ $v == -----BEGIN* ]]; then
+        [[ $v == *CERTIFICATE* ]] || problems+=("ldap_ca (not a PEM certificate)")
+      elif [ ! -r "$v" ] || ! grep -q -- '-----BEGIN CERTIFICATE-----' "$v"; then
+        problems+=("ldap_ca (no readable PEM certificate at that path)")
+      fi
+    fi
+  fi
+  any=0
+  for key in "${OIDC_KEYS[@]}"; do if has "$key"; then any=1; fi; done
+  if [ $any = 1 ]; then
+    for key in "${OIDC_KEYS[@]}"; do has "$key" || problems+=("$(name "$key") (required with OpenID Connect)"); done
+    has PUBLIC_URL || problems+=("public_url (required with OpenID Connect)")
+    if has OIDC_ISSUER && [[ ${CFG[OIDC_ISSUER]} != https://* ]]; then problems+=("oidc_issuer (https:// only)"); fi
+  fi
+  [ ${#problems[@]} -eq 0 ] || invalid "invalid settings: $(join "${problems[@]}")"
+}
+set_names() {
+  local key names=()
+  for key in "${KNOWN[@]}"; do if has "$key"; then names+=("$(name "$key")"); fi; done
+  put settings "$(json_list "${names[@]}")"
+}
+
+# --- This machine ------------------------------------------------------------------------
+user_exists() { id "$USER_NAME" >/dev/null 2>&1; }
+need_root() { [ "$(id -u)" = 0 ] || failed "$OPERATION needs root"; }
+need_built() { [ -f "$HERE/dist/main.js" ] || failed "$HERE is not a built release: dist/main.js is missing"; }
+have_systemd() { [ -d /run/systemd/system ]; }
+active() { have_systemd && systemctl is-active --quiet "$UNIT_NAME"; }
+installed_version() { readlink "$OPT/current" 2>/dev/null || true; }
+port() {
+  local p=8080
+  if [ -r "$ENV_FILE" ]; then
+    p=$(sed -n 's/^TABLETOP_PORT=\([0-9]\{1,5\}\)$/\1/p' "$ENV_FILE" | tail -n 1)
+    p=${p:-8080}
+  fi
+  echo "$p"
+}
+healthy_once() {
+  local url body
+  url="http://127.0.0.1:$(port)/healthz"
+  if command -v curl >/dev/null; then
+    body=$(curl -fsS --max-time 5 "$url" 2>/dev/null) || return 1
+  elif [ -x "$OPT/node/bin/node" ]; then
+    body=$("$OPT/node/bin/node" -e 'fetch(process.argv[1]).then(async r=>{process.stdout.write(await r.text());process.exit(r.ok?0:1)}).catch(()=>process.exit(1))' "$url") || return 1
+  else
+    return 1
+  fi
+  [[ $body == *'"ok":true'* ]]
+}
+wait_healthy() {
+  local i
+  for ((i = 0; i < HEALTH_SECONDS; i++)); do
+    healthy_once && return 0
+    sleep 1
+  done
+  return 1
+}
+
+install_packages() {
+  local missing=()
+  command -v curl >/dev/null || missing+=(curl)
+  command -v xz >/dev/null || missing+=(xz-utils)
+  [ -f /etc/ssl/certs/ca-certificates.crt ] || missing+=(ca-certificates)
+  [ ${#missing[@]} -eq 0 ] && return 0
+  DEBIAN_FRONTEND=noninteractive apt-get update -q >&2
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${missing[@]}" >&2
+  changed "installed the packages ${missing[*]}"
+}
+
+install_node() {
+  local dir="$OPT/node-v$NODE_VERSION" archive sha tmp
+  if [ ! -x "$dir/bin/node" ]; then
+    archive=$(node_archive); sha=$(node_sha256)
+    [ -n "$sha" ] || failed "no SHA-256 for $archive in container/node.sha256"
+    tmp=$(mktemp -d)
+    curl --fail --silent --show-error --location --proto '=https' --retry 3 \
+      -o "$tmp/$archive" "https://nodejs.org/dist/v$NODE_VERSION/$archive" >&2
+    printf '%s  %s\n' "$sha" "$tmp/$archive" | sha256sum --check --status \
+      || { rm -rf "$tmp"; failed "$archive does not have the pinned SHA-256"; }
+    mkdir -p "$tmp/node"
+    tar -xJf "$tmp/$archive" -C "$tmp/node" --strip-components=1 --no-same-owner
+    mkdir -p "$OPT"
+    rm -rf "$dir"
+    mv "$tmp/node" "$dir"
+    rm -rf "$tmp"
+    changed "installed Node.js $NODE_VERSION in $dir"
+  fi
+  if [ "$(readlink "$OPT/node" 2>/dev/null || true)" != "node-v$NODE_VERSION" ]; then
+    ln -sfn "node-v$NODE_VERSION" "$OPT/node"
+    changed "Node.js $NODE_VERSION is the one in use"
+  fi
+}
+
+install_user() {
+  if ! user_exists; then
+    useradd --system --user-group --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin "$USER_NAME"
+    changed "made the system user $USER_NAME"
+  fi
+}
+
+install_code() { # sets current to this release
+  local target="$OPT/$VERSION" tmp
+  mkdir -p "$OPT"
+  if [ "$HERE" != "$target" ]; then
+    tmp="$OPT/.new-$VERSION"
+    rm -rf "$tmp"
+    mkdir -p "$tmp"
+    tar -C "$HERE" --exclude=./.git --exclude=./.local -cf - . | tar -C "$tmp" -xf - --no-same-owner
+    chown -R root:root "$tmp"
+    chmod -R u=rwX,go=rX "$tmp"
+    if [ -d "$target" ] && diff -r -q "$tmp" "$target" >/dev/null 2>&1; then
+      rm -rf "$tmp"
+    else
+      rm -rf "$target"
+      mv "$tmp" "$target"
+      changed "installed tabletop $VERSION in $target"
+    fi
+  fi
+  if [ "$(installed_version)" != "$VERSION" ]; then
+    ln -sfn "$VERSION" "$OPT/.current-new"
+    mv -T "$OPT/.current-new" "$OPT/current"
+    changed "tabletop $VERSION is the release in use"
+  fi
+}
+
+install_dirs() {
+  local d
+  for d in "$DATA" "$DATA/cache"; do
+    if [ ! -d "$d" ]; then install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$d"; changed "made $d"; fi
+  done
+  [ -d "$ETC" ] || { install -d -m 0755 -o root -g root "$ETC"; changed "made $ETC"; }
+}
+
+install_settings() { # PATH
+  if [ -f "$ENV_FILE" ] && cmp -s "$1" "$ENV_FILE" && [ "$(stat -c %a "$ENV_FILE")" = 600 ]; then return 0; fi
+  install -m 0600 -o root -g root "$1" "$ENV_FILE"
+  changed "wrote the settings to $ENV_FILE"
+}
+
+install_unit() {
+  if [ ! -f "$UNIT" ] || ! cmp -s "$HERE/bin/$UNIT_NAME" "$UNIT"; then
+    install -m 0644 -o root -g root "$HERE/bin/$UNIT_NAME" "$UNIT"
+    changed "installed $UNIT"
+    if have_systemd; then systemctl daemon-reload; fi
+  fi
+  if ! systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null; then
+    systemctl enable --quiet "$UNIT_NAME" 2>/dev/null || systemctl enable "$UNIT_NAME" >&2
+    changed "enabled $UNIT_NAME"
+  fi
+}
+
+start_and_check() { # restart if anything changed or it does not run; 0 when healthy
+  have_systemd || failed "systemd does not run here; use apply --stage"
+  if [ ${#CHANGES[@]} -gt 0 ] || ! active; then
+    systemctl restart "$UNIT_NAME"
+    changed "started $UNIT_NAME"
+  fi
+  wait_healthy
+}
+
+# The installation steps apply and upgrade share. --stage stops before settings and start.
+install_all() { # STAGE CONFIG
+  need_built
+  install_packages
+  install_node
+  install_user
+  install_code
+  install_dirs
+  if [ "$1" = 0 ]; then install_settings "$2"; fi
+  install_unit
+}
+
+# --- Operations ----------------------------------------------------------------------------
+op_validate() {
+  read_config "$CONFIG"; check_config; set_names
+  put_s result ok; finish 0
+}
+
+op_plan() {
+  local archive steps=()
+  read_config "$CONFIG"; check_config
+  archive=$(node_archive)
+  put node "{\"version\":$(json_string "$NODE_VERSION"),\"archive\":$(json_string "$archive"),\"sha256\":$(json_string "$(node_sha256)"),\"url\":$(json_string "https://nodejs.org/dist/v$NODE_VERSION/$archive")}"
+  [ -x "$OPT/node-v$NODE_VERSION/bin/node" ] || steps+=("download $archive from nodejs.org, check its SHA-256, unpack it to $OPT/node-v$NODE_VERSION")
+  user_exists || steps+=("make the system user $USER_NAME")
+  [ -d "$OPT/$VERSION" ] || steps+=("install this release to $OPT/$VERSION")
+  [ "$(installed_version)" = "$VERSION" ] || steps+=("make $OPT/$VERSION the release in use ($OPT/current)")
+  [ -d "$DATA" ] || steps+=("make $DATA (0700, $USER_NAME) for the data")
+  if [ ! -f "$ENV_FILE" ]; then
+    steps+=("write the settings to $ENV_FILE (0600, root)")
+  elif [ ! -r "$ENV_FILE" ] || ! cmp -s "$CONFIG" "$ENV_FILE"; then
+    steps+=("write the settings to $ENV_FILE (0600, root), if they differ")
+  fi
+  if [ ! -f "$UNIT" ] || ! cmp -s "$HERE/bin/$UNIT_NAME" "$UNIT"; then steps+=("install and enable $UNIT ($UNIT_NAME)"); fi
+  steps+=("(re)start $UNIT_NAME if anything changed, then wait for GET /healthz")
+  put steps "$(json_list "${steps[@]}")"
+  put_s data "$DATA"
+  put_s settings_file "$ENV_FILE"
+  put_s result ok; finish 0
+}
+
+op_apply() {
+  if [ "$STAGE" = 1 ]; then
+    need_root
+    install_all 1 ""
+    if [ ${#CHANGES[@]} -gt 0 ]; then put_s result changed; else put_s result unchanged; fi
+    finish 0
+  fi
+  read_config "$CONFIG"; check_config
+  need_root
+  install_all 0 "$CONFIG"
+  if start_and_check; then
+    if [ ${#CHANGES[@]} -gt 0 ]; then put_s result changed; else put_s result unchanged; fi
+    finish 0
+  fi
+  put_s result unhealthy
+  put_s error "GET /healthz did not answer within $HEALTH_SECONDS s; see journalctl -u $UNIT_NAME"
+  finish 1
+}
+
+op_upgrade() {
+  local previous backup
+  read_config "$CONFIG"; check_config
+  need_root
+  previous=$(installed_version)
+  put_s previous "${previous:-none}"
+  if [ -n "$previous" ] && [ "$previous" != "$VERSION" ] && [ -d "$DATA" ]; then
+    mkdir -p "$BACKUPS"; chmod 0700 "$BACKUPS"
+    backup="$BACKUPS/before-$VERSION-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+    if active; then systemctl stop "$UNIT_NAME"; fi
+    tar -C "$DATA" --exclude=./cache -czf "$backup" .
+    changed "backed up the data to $backup"
+  fi
+  install_all 0 "$CONFIG"
+  if start_and_check; then
+    if [ ${#CHANGES[@]} -gt 0 ]; then put_s result changed; else put_s result unchanged; fi
+    finish 0
+  fi
+  if [ -z "$previous" ] || [ "$previous" = "$VERSION" ] || [ ! -d "$OPT/$previous" ]; then
+    put_s result unhealthy
+    put_s error "GET /healthz did not answer within $HEALTH_SECONDS s and there is no previous release to go back to"
+    finish 1
+  fi
+  ln -sfn "$previous" "$OPT/.current-new"
+  mv -T "$OPT/.current-new" "$OPT/current"
+  systemctl restart "$UNIT_NAME"
+  changed "went back to tabletop $previous"
+  if wait_healthy; then
+    put_s result rolled_back
+    put_s error "tabletop $VERSION was not healthy; $previous runs again"
+  else
+    put_s result failed
+    put_s error "tabletop $VERSION was not healthy, and $previous is not healthy either"
+  fi
+  finish 1
+}
+
+op_status() {
+  local mode="" healthy=false state=inactive enabled=false
+  if [ -n "$CONFIG" ]; then read_config "$CONFIG"; check_config; fi
+  if have_systemd; then
+    state=$(systemctl is-active "$UNIT_NAME" 2>/dev/null || true)
+    if systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null; then enabled=true; fi
+  fi
+  if [ -f "$ENV_FILE" ]; then mode=$(stat -c %a "$ENV_FILE" 2>/dev/null || stat -f %Lp "$ENV_FILE"); fi
+  if healthy_once; then healthy=true; fi
+  put_s installed "$(installed_version)"
+  put_s state "${state:-unknown}"
+  put enabled "$enabled"
+  put healthy "$healthy"
+  put_s settings_mode "${mode:-missing}"
+  if [ -x "$OPT/node/bin/node" ]; then put_s node "$("$OPT/node/bin/node" --version)"; fi
+  put_s result ok; finish 0
+}
+
+op_health() {
+  if healthy_once; then put_s result healthy; finish 0; fi
+  put_s result unhealthy
+  put_s error "GET http://127.0.0.1:$(port)/healthz did not answer {\"ok\":true}"
+  finish 1
+}
+
+op_backup() {
+  local was_active=0
+  [ -n "$TO" ] || invalid "backup needs --to FILE (or - for standard output)"
+  need_root
+  [ -d "$DATA" ] || failed "there is no data at $DATA"
+  if active; then was_active=1; systemctl stop "$UNIT_NAME"; fi
+  if [ "$TO" = - ]; then
+    tar -C "$DATA" --exclude=./cache -czf - .
+  else
+    (umask 077; tar -C "$DATA" --exclude=./cache -czf "$TO" .)
+    put_s file "$TO"
+    put bytes "$(stat -c %s "$TO")"
+  fi
+  if [ $was_active = 1 ]; then
+    systemctl start "$UNIT_NAME"
+    wait_healthy || failed "the backup was written, but the portal is not healthy afterwards"
+  fi
+  put_s result ok; finish 0
+}
+
+op_restore() {
+  local old="$DATA.before-restore" was_active=0
+  [ -n "$FROM" ] || invalid "restore needs --from FILE (or - for standard input)"
+  need_root
+  [ "$FROM" = - ] || [ -f "$FROM" ] || invalid "the backup $FROM does not exist"
+  user_exists || failed "tabletop is not installed here; apply first"
+  if active; then was_active=1; systemctl stop "$UNIT_NAME"; fi
+  rm -rf "$old"
+  if [ -d "$DATA" ]; then mv "$DATA" "$old"; fi
+  install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$DATA"
+  if [ "$FROM" = - ]; then tar -C "$DATA" -xzf - --no-same-owner; else tar -C "$DATA" -xzf "$FROM" --no-same-owner; fi
+  # The cache is not in a backup: keep the one there is.
+  if [ -d "$old/cache" ] && [ ! -e "$DATA/cache" ]; then mv "$old/cache" "$DATA/cache"; fi
+  install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$DATA/cache"
+  chown -R "$USER_NAME:$USER_NAME" "$DATA"
+  chmod 0700 "$DATA"
+  changed "restored the data in $DATA"
+  if [ $was_active = 1 ] || [ -s "$ENV_FILE" ]; then
+    systemctl start "$UNIT_NAME"
+    if ! wait_healthy; then
+      systemctl stop "$UNIT_NAME" || true
+      rm -rf "$DATA"
+      if [ -d "$old" ]; then mv "$old" "$DATA"; fi
+      systemctl start "$UNIT_NAME" || true
+      failed "the restored data does not start; the data from before is back"
+    fi
+  fi
+  rm -rf "$old"
+  put_s result ok; finish 0
+}
+
+op_destroy() {
+  need_root
+  if have_systemd && systemctl list-unit-files "$UNIT_NAME" >/dev/null 2>&1; then
+    systemctl disable --now --quiet "$UNIT_NAME" 2>/dev/null || true
+  fi
+  if [ -f "$UNIT" ]; then rm -f "$UNIT"; changed "removed $UNIT"; fi
+  if have_systemd; then systemctl daemon-reload; fi
+  if [ -d "$OPT" ]; then rm -rf "$OPT"; changed "removed $OPT"; fi
+  if [ -d "$ETC" ]; then rm -rf "$ETC"; changed "removed $ETC with the settings"; fi
+  if [ "$PURGE" = 1 ]; then
+    if [ -d "$DATA" ]; then rm -rf "$DATA"; changed "removed the data in $DATA"; fi
+    if [ -d "$BACKUPS" ]; then rm -rf "$BACKUPS"; changed "removed the backups in $BACKUPS"; fi
+    if user_exists; then userdel "$USER_NAME"; changed "removed the user $USER_NAME"; fi
+  else
+    put_s kept "$DATA"
+  fi
+  put_s result changed; finish 0
+}
+
+# --- Arguments -----------------------------------------------------------------------------
+CONFIG=""; TO=""; FROM=""; PURGE=0; STAGE=0
+OPERATION=${1:-}
+[ $# -gt 0 ] && shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config) CONFIG=${2:-}; shift 2 || invalid "--config needs a path" ;;
+    --format) FORMAT=${2:-}; shift 2 || invalid "--format needs human or json" ;;
+    --to) TO=${2:-}; shift 2 || invalid "--to needs a file" ;;
+    --from) FROM=${2:-}; shift 2 || invalid "--from needs a file" ;;
+    --purge) PURGE=1; shift ;;
+    --stage) STAGE=1; shift ;;
+    -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) FORMAT=${FORMAT:-human}; invalid "unknown argument $1" ;;
+  esac
+done
+case "$FORMAT" in human|json) ;; *) FORMAT=human; invalid "--format is human or json" ;; esac
+[[ $OPERATIONS == *" $OPERATION "* ]] || invalid "unknown operation '${OPERATION}'; one of:${OPERATIONS% }"
+# A backup written to standard output must be the only thing there.
+if [ "$OPERATION" = backup ] && [ "$TO" = - ]; then OUT_FD=2; fi
+trap 'on_error $LINENO' ERR
+
+"op_$OPERATION"
