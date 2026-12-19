@@ -76,9 +76,10 @@ while IFS='=' read -r _ value; do
 done < "$WORK/sandbox.env"
 ok "no setting value in the log"
 [ "$(docker exec "$P" id -u)" = 1000 ] || fail "the process does not run as 1000"
-if docker top "$P" -o pid,stat,args | awk 'NR > 1 && $2 ~ /Z/' | grep -q .; then fail "a zombie process"; fi
+[ "$(zombies_inside docker "$P")" = 0 ] || fail "a zombie process"
 if [ "$STUB" = stub ]; then
-  [ "$(docker top "$P" -o args | grep -c -- '-e process.on')" = 1 ] || fail "the stand-in table does not run"
+  processes_inside docker "$P" | grep -q -F "process.on('SIGTERM'" || { processes_inside docker "$P"; fail "the stand-in table does not run"; }
+  ok "the stand-in table runs as a child process; no zombie"
 fi
 
 # --- Stop -----------------------------------------------------------------------------

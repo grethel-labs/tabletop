@@ -52,3 +52,19 @@ wait_healthy() { # RUNTIME CONTAINER SECONDS
   "$1" logs "$2" >&2 || true
   fail "/healthz did not answer {\"ok\":true} within $3 s"
 }
+
+# Every process in the container, as "STATE COMMAND LINE" per line, read from /proc by
+# the image's Node.js (the image has no ps). STATE Z is a zombie.
+processes_inside() { # RUNTIME CONTAINER
+  "$1" exec "$2" /usr/local/bin/node -e '
+    const fs = require("node:fs");
+    for (const p of fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d))) {
+      try {
+        const state = fs.readFileSync("/proc/" + p + "/stat", "utf8").replace(/^.*\) /, "")[0];
+        console.log(state + " " + fs.readFileSync("/proc/" + p + "/cmdline", "utf8").split("\0").join(" "));
+      } catch {}
+    }'
+}
+zombies_inside() { # RUNTIME CONTAINER
+  processes_inside "$1" "$2" | grep -c '^Z' || true
+}
