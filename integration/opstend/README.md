@@ -32,7 +32,19 @@ person:
 1. **Publishing.** An adapter may not ask for `exposure: public`. After installing,
    publish port 8080 under the portal's host name with **Settings → Public access**,
    limited to the address ranges of your networks (LAN, VPN), optionally with sign-in in
-   front. Then set **Address of the portal** (`public_url`) to `https://<that name>`.
+   front. Then set **Address of the portal** (`public_url`) to `https://<that name>`,
+   and **Addresses of the public entry** (`trusted_proxies`) to where the entry connects
+   from. Without it every player shares the entry's address for the sign-in limit, and
+   ten wrong admin passwords from anyone lock `admin` out for five minutes. OpsTend gives
+   that address no fixed value:
+   - **Entry on the same host as tabletop:** OpsTend connects the two through a network
+     of their own, `opstend-link-<entry>-<application>`, whose subnet Podman picks. Only
+     the entry and the portal are in it, so its whole subnet is safe to trust. On that
+     host: `podman network ls --format '{{.Name}}' | grep '^opstend-link-'`, then
+     `podman network inspect <name> --format '{{range .Subnets}}{{.Subnet}}{{end}}'`.
+     Check it again after publishing anew; a new link network may get another subnet.
+   - **Entry on another host:** that host's address as tabletop's host sees it (its
+     VPN address for an entry at another site).
 2. **The sign-in host.** A public adapter cannot name your fleet's sign-in host. Add it to
    the application's allowed hosts at installation. If that name resolves to a private
    address, or the public entry runs on the same host as tabletop, the outbound proxy
@@ -40,11 +52,16 @@ person:
 
 And, as for any application that signs in through the fleet:
 
-3. In the Directory panel, add the group `tabletop` and its members. They also need to be
-   able to sign in to the identity service.
+3. In the Directory panel, add the group `tabletop` and add its members to it directly:
+   members of a subgroup do not count. They also need to be able to sign in to the
+   identity service. The Directory's own `admin` cannot sign in to the portal (`admin`
+   and `tabletop-portal` are reserved names).
 4. Run the identity service's action `client-key-add tabletop
    https://<portal name>/signin/oidc/callback`, and enter the issuer, client id and
-   secret it prints as `oidc_issuer`, `oidc_client_id` and `oidc_client_secret`.
+   secret it prints as `oidc_issuer`, `oidc_client_id` and `oidc_client_secret`. The
+   portal needs `preferred_username` in the ID token (authentik's `profile` scope gives
+   it) and an RS256 or ES256 signature (`client-key-add` makes an asymmetric key); both
+   show at the first sign-in.
 5. Sign in to the portal as `admin` and accept Foundry's license agreement for each
    table. The portal never accepts it alone.
 

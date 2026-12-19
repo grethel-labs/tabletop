@@ -32,7 +32,10 @@ fleet yet.
 - **Sign in with the fleet's account.** By password against the Directory (FreeIPA,
   LDAPS only) or through the fleet's sign-in service (OpenID Connect). Only members of
   one Directory group (`tabletop` by default) get in, both ways; membership is checked
-  again while they play.
+  again while they play. Only direct members count: add people to the group itself, not
+  through a subgroup (a group of subgroups only shows "directory unavailable" on the
+  admin page). The names `admin` and `tabletop-portal` are reserved, so the Directory's
+  own `admin` cannot sign in to the portal.
 - **Campaigns and tables.** Members create campaigns, add other members, load a campaign
   onto a free table and join from the browser. A loaded table is not taken from the
   people playing on it; the admin can unload it.
@@ -91,7 +94,7 @@ application's settings and the Directory comes from OpsTend.
 | `portal_key` | – | root of sessions and derived passwords, at least 16 characters (secret; OpsTend makes it) |
 | `public_url` | – | the address people open, `https://…`; needed for OpenID Connect |
 | `group` | `tabletop` | the Directory group whose members may sign in |
-| `trusted_proxies` | – | CIDRs of the reverse proxy whose forwarded headers are believed |
+| `trusted_proxies` | – | CIDRs the reverse proxy connects from; only their forwarded headers are believed. Without it every client shares the proxy's address for the sign-in limit (under OpsTend: [integration/opstend/README.md](integration/opstend/README.md)) |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | – | from the identity service's `client-key-add` |
 | `ldap_url`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_user_base`, `ldap_group_base`, `ldap_ca` | – | Directory access outside OpsTend; `ldaps://` only, `ldap_ca` is PEM text or a path |
 | `membership_refresh_minutes` | `15` | how often membership is checked again |
