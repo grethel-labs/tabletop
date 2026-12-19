@@ -244,6 +244,79 @@ test("names stay unique, and a user the portal did not create is left as it is",
   }
 });
 
+test("the admin and portal users keep their names; a member with the same name gets the suffix", { timeout: 60_000 }, async () => {
+  const { layout, store } = setup();
+  const { id } = store.create("Reserved", "alice");
+  const world = worldDir(layout, id);
+  await syncStopped(world, id, KEY, [{ uid: "pat", name: "Portal", role: 1 }, { uid: "ada", name: "Admin", role: 4 }]);
+  const stored = await docs(world);
+  assert.equal(stored.get(foundryUserId("tabletop-portal"))?.name, "Portal");
+  assert.equal(stored.get(foundryUserId("admin"))?.name, "Admin");
+  assert.equal(stored.get(foundryUserId("pat"))?.name, "Portal (pat)");
+  assert.equal(stored.get(foundryUserId("ada"))?.name, "Admin (ada)");
+});
+
+// A player's socket that records why it was dropped.
+async function watched(table: Table, uid: string, worldId: string): Promise<{ socket: Socket; dropped: () => string }> {
+  const socket = await connectAs(table, await serverJoin(table, uid, worldId, KEY));
+  let reason = "";
+  socket.on("disconnect", (r) => (reason = r));
+  return { socket, dropped: () => reason };
+}
+
+test("syncLive blocks a removed member even when renames must wait for each other", { timeout: 60_000 }, async () => {
+  const { layout, store, table } = setup();
+  const { id } = store.create("Renames", "alice");
+  const world = worldDir(layout, id);
+  const ann: DesiredUser = { uid: "ann", name: "Ann", role: 1 };
+  const bea: DesiredUser = { uid: "bea", name: "Bea", role: 1 };
+  await syncStopped(world, id, KEY, [alice, ann, bea, bob, carol]);
+  await table.start(id);
+  try {
+    const b = await watched(table, "bob", id);
+    const c = await watched(table, "carol", id);
+    try {
+      // ann takes bea's name while bea moves on; bob is removed.
+      await syncLive(table, id, KEY, [alice, { ...ann, name: "Bea" }, { ...bea, name: "Cat" }, { ...bob, role: 0 }, carol]);
+      await until("bob's socket dropped", () => b.dropped() !== "");
+      assert.equal(await joins(table, "bob", id), false, "bob joined after he was removed live");
+      // ann and bea swap names; carol is removed.
+      await syncLive(table, id, KEY, [alice, { ...ann, name: "Cat" }, { ...bea, name: "Bea" }, { ...bob, role: 0 }, { ...carol, role: 0 }]);
+      await until("carol's socket dropped", () => c.dropped() !== "");
+      assert.equal(await joins(table, "carol", id), false, "carol joined after she was removed live");
+      assert.equal(await joins(table, "ann", id), true, "ann refused after the renames");
+    } finally {
+      b.socket.close();
+      c.socket.close();
+    }
+  } finally {
+    await table.stop();
+  }
+  const stored = await docs(world);
+  assert.equal(stored.get(foundryUserId("ann"))?.name, "Cat");
+  assert.equal(stored.get(foundryUserId("bea"))?.name, "Bea");
+});
+
+test("syncLive blocks a member who is left out of the desired users", { timeout: 60_000 }, async () => {
+  const { layout, store, table } = setup();
+  const { id } = store.create("Dropped", "alice");
+  await syncStopped(worldDir(layout, id), id, KEY, [alice, bob]);
+  await table.start(id);
+  try {
+    const b = await watched(table, "bob", id);
+    try {
+      await syncLive(table, id, KEY, [alice]);
+      await until("bob's socket dropped", () => b.dropped() !== "");
+      assert.equal(await joins(table, "bob", id), false, "bob joined after he was left out");
+    } finally {
+      b.socket.close();
+    }
+  } finally {
+    await table.stop();
+  }
+  assert.equal((await docs(worldDir(layout, id))).get(foundryUserId("bob"))?.role, 0);
+});
+
 test("syncLive adds a member who can join at once and blocks a removed one, whose socket is dropped", { timeout: 60_000 }, async () => {
   const { layout, store, table } = setup();
   const { id } = store.create("Live", "alice");

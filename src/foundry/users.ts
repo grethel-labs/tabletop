@@ -78,7 +78,10 @@ const randomPassword = (): string => randomBytes(32).toString("hex");
 // updated with their derived passwords; a user the portal created that is removed (role 0) or no
 // longer desired gets role 0 and a random password. No document is deleted, and documents the
 // portal did not create are left alone. Each user gets a unique name: the display name, or
-// "<display name> (<uid>)" when another user in the world has it.
+// "<display name> (<uid>)" when another user in the world has it; "Admin" and "Portal" keep theirs.
+// The changes come in the order a running world takes them: blocks first, so a refused change
+// never leaves a removed member in; then updates, renames ordered so each name is freed before it
+// is taken; then creates.
 export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: string, portalKey: string): UserChange[] {
   const wanted = new Map<string, DesiredUser>();
   for (const d of desired) if (d.uid !== ADMIN_UID && d.uid !== PORTAL_UID) wanted.set(d.uid, d);
@@ -89,15 +92,20 @@ export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: 
   const activeIds = new Set(active.map((d) => foundryUserId(d.uid)));
   // Names held by documents that keep their name: everyone but the active desired users.
   const fixed = new Set(existing.filter((d) => !activeIds.has(d._id)).map((d) => d.name));
+  const always = new Set(ALWAYS.map((d) => d.uid));
+  const reserved = new Set(ALWAYS.map((d) => d.name));
   const base = (d: DesiredUser): string => d.name.trim() || d.uid;
   const count = new Map<string, number>();
   for (const d of active) count.set(base(d), (count.get(base(d)) ?? 0) + 1);
   const nameOf = (d: DesiredUser): string => {
     const name = base(d);
-    return count.get(name) === 1 && !fixed.has(name) ? name : `${name} (${d.uid})`;
+    const free = always.has(d.uid) ? !fixed.has(name) : count.get(name) === 1 && !fixed.has(name) && !reserved.has(name);
+    return free ? name : `${name} (${d.uid})`;
   };
 
-  const changes: UserChange[] = [];
+  const creates: UserChange[] = [];
+  const updates: UserChange[] = [];
+  const blocks: UserChange[] = [];
   const taken = new Set(fixed);
   for (const d of active) {
     const _id = foundryUserId(d.uid);
@@ -107,7 +115,7 @@ export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: 
     taken.add(name);
     const doc = docs.get(_id);
     if (!doc) {
-      changes.push({ _id, uid: d.uid, create: true, name, role: d.role, password, flags: { tabletop: { uid: d.uid } } });
+      creates.push({ _id, uid: d.uid, create: true, name, role: d.role, password, flags: { tabletop: { uid: d.uid } } });
       continue;
     }
     const change: UserChange = { _id, uid: d.uid, create: false };
@@ -116,7 +124,7 @@ export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: 
     // A blocked user's password is random; one whose hash is not of the derived password gets it.
     if (doc.role === 0 || hasPassword(doc, password) === false) change.password = password;
     if (doc.flags?.tabletop?.uid !== d.uid) change.flags = { tabletop: { uid: d.uid } };
-    if (["name", "role", "password", "flags"].some((k) => k in change)) changes.push(change);
+    if (["name", "role", "password", "flags"].some((k) => k in change)) updates.push(change);
   }
 
   // Removed members, and users the portal created that are no longer desired.
@@ -128,9 +136,40 @@ export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: 
     if (uid === undefined) continue;
     // Already blocked: role 0, and (where the hash can be read) not the derived password.
     if (doc.role === 0 && hasPassword(doc, foundryPassword(portalKey, worldId, uid)) !== true) continue;
-    changes.push({ _id: doc._id, uid, create: false, role: 0, password: randomPassword() });
+    blocks.push({ _id: doc._id, uid, create: false, role: 0, password: randomPassword() });
   }
-  return changes;
+  return [...blocks, ...orderRenames(updates, existing), ...creates];
+}
+
+// Foundry refuses a rename to a name another user still has. Renames go after the name's holder
+// has moved on; in a cycle (two users swap names) one of them first moves to a passing name.
+function orderRenames(updates: UserChange[], existing: UserDoc[]): UserChange[] {
+  const holder = new Map(existing.map((d) => [d.name, d._id]));
+  const current = new Map(existing.map((d) => [d._id, d.name]));
+  const rename = (id: string, name: string): void => {
+    holder.delete(current.get(id) ?? "");
+    holder.set(name, id);
+    current.set(id, name);
+  };
+  const out = updates.filter((c) => c.name === undefined);
+  const pending = updates.filter((c) => c.name !== undefined);
+  while (pending.length) {
+    const ready = pending.findIndex((c) => (holder.get(c.name!) ?? c._id) === c._id);
+    if (ready >= 0) {
+      const [c] = pending.splice(ready, 1);
+      rename(c._id, c.name!);
+      out.push(c);
+      continue;
+    }
+    // Every pending name is held by another pending user: they form a cycle. Move one whose name
+    // another wants out of the way.
+    const c = pending.find((p) => pending.some((o) => o.name === current.get(p._id)));
+    if (!c) throw new Error("user names: no order of renames frees the names they need");
+    const passing = `${current.get(c._id)} [${c._id}]`;
+    out.push({ _id: c._id, uid: c.uid, create: false, name: passing });
+    rename(c._id, passing);
+  }
+  return out;
 }
 
 const hashed = (password: string): { password: string; passwordSalt: string } => {
@@ -155,6 +194,7 @@ export async function syncStopped(worldDir: string, worldId: string, portalKey: 
       const doc: UserDoc = { ...old, _id, ...fields, flags: { ...old.flags, ...fields.flags } };
       if (password !== undefined) Object.assign(doc, hashed(password));
       doc._stats = { ...(old._stats as object), modifiedTime: now };
+      docs.set(_id, doc);
       batch.put(`!users!${_id}`, JSON.stringify(doc));
     }
     await batch.write();

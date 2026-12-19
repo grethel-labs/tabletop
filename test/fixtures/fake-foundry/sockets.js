@@ -120,6 +120,14 @@ const visible = (doc) => {
   return rest;
 };
 
+// An update merges objects into the stored ones, key by key, as Foundry's mergeObject does.
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function merge(target, changes) {
+  const out = { ...target };
+  for (const [k, v] of Object.entries(changes)) out[k] = isObject(v) && isObject(out[k]) ? merge(out[k], v) : v;
+  return out;
+}
+
 // As Foundry 14.371 answers a get: whole documents whose fields equal the query's, with password and
 // passwordSalt as empty strings.
 function getUsers(world, { query = {} }) {
@@ -161,7 +169,7 @@ async function updateUsers(game, by, { updates = [] }, acting, socketsOf) {
     if ("name" in changes && [...world.users.values()].some((u) => u.name === changes.name && u._id !== _id)) {
       throw new Error(`User names must be unique, but the name "${changes.name}" is already taken.`);
     }
-    const doc = { ...user, ...changes, _stats: { ...user._stats, modifiedTime: Date.now(), lastModifiedBy: by._id } };
+    const doc = { ...merge(user, changes), _stats: { ...user._stats, modifiedTime: Date.now(), lastModifiedBy: by._id } };
     if ("password" in changes) {
       const { hash, salt } = createPassword(String(changes.password));
       Object.assign(doc, { password: hash, passwordSalt: salt });

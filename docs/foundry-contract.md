@@ -133,6 +133,19 @@ a system or module folder cannot be read-only or shared by two running tables (t
   0}], diff: true, modifiedTime: <ms>, render: true}}`. Foundry then disconnects the
   user's open socket ("io server disconnect"), their old session no longer opens `/game`,
   and a new join is refused.
+- Read: `{type: "User", action: "get", operation: {query: {}, broadcast: false}}` from a
+  Gamemaster's socket answers `result` with every user document, `password` and
+  `passwordSalt` as empty strings (tried on 14.371).
+- `flags` given on create are kept: they come back in `get` and are on disk after the stop.
+  An update `{_id, flags: {...}}` with `diff: true` merges into the stored flags (tried on
+  14.371).
+- Update with a password: `{_id, role: 0, password}` blocks the user as above (socket
+  dropped, join refused, also with the new password); `{_id, role: 1, password: <new>}`
+  lets them join with the new password and not the old one. Foundry hashes the password
+  (tried on 14.371).
+- An update that changes nothing answers `result: [{_id}]`; one of an unknown id answers
+  `error.message` "Cannot read properties of undefined (reading '_id')" (tried once on
+  14.371; not in the contract tests).
 - The Gamemaster socket needs a Gamemaster user's session. Use a dedicated portal user
   (role 4), not a person's, or that person shows as online while the portal works.
 

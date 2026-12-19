@@ -346,11 +346,18 @@ function modify(client: Socket, action: string, operation: Record<string, unknow
   });
 }
 
-const createLive = (client: Socket, u: TestUser): Promise<Reply> =>
-  modify(client, "create", { data: [{ _id: u.id, name: u.name, role: u.role, password: u.password }], keepId: true });
+const createLive = (client: Socket, u: TestUser, flags?: Record<string, unknown>): Promise<Reply> =>
+  modify(client, "create", { data: [{ _id: u.id, name: u.name, role: u.role, password: u.password, ...(flags && { flags }) }], keepId: true });
 
-const setRoleLive = (client: Socket, id: string, role: number): Promise<Reply> =>
-  modify(client, "update", { updates: [{ _id: id, role }], diff: true });
+const updateLive = (client: Socket, id: string, changes: Record<string, unknown>): Promise<Reply> =>
+  modify(client, "update", { updates: [{ _id: id, ...changes }], diff: true });
+
+// Every user, as a Gamemaster's socket reads them.
+async function getLive(client: Socket): Promise<Record<string, any>[]> {
+  const reply = await modify(client, "get", { query: {}, broadcast: false });
+  assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+  return (reply.result ?? []) as Record<string, any>[];
+}
 
 const users = async (socket: string): Promise<number> => (await status(socket)).users as number;
 
@@ -711,7 +718,7 @@ test("players are counted live, and users are created and blocked without a rest
       // The portal's own Gamemaster socket counts: the table looks in use while it is open.
       await until("gm and bob counted", async () => (await users(table.socket)) === 2);
 
-      const created = await createLive(gm, dave);
+      const created = await createLive(gm, dave, { tabletop: { uid: "dave" } });
       assert.equal(created.error, undefined, JSON.stringify(created.error));
       assert.equal(created.result?.[0]?._id, dave.id);
       // Other players are told about the new user, but not its password.
@@ -720,6 +727,19 @@ test("players are counted live, and users are created and blocked without a rest
       const twin = await createLive(gm, { ...dave, id: userId("dave-2") });
       assert.match(String(twin.error?.message), /unique/, "a second user with the same name was created");
 
+      // A get reads every user, without password hashes; the flags given on create are kept, and a
+      // flags update is merged into them.
+      const all = await getLive(gm);
+      assert.deepEqual(all.map((u) => u._id).sort(), [alice.id, bob.id, dave.id].sort());
+      for (const u of all) {
+        assert.equal(u.password, "", `${u.name}'s password hash was sent`);
+        assert.equal(u.passwordSalt, "", `${u.name}'s password salt was sent`);
+      }
+      assert.deepEqual(all.find((u) => u._id === dave.id)?.flags, { tabletop: { uid: "dave" } });
+      const flagged = await updateLive(gm, dave.id, { flags: { other: { seen: true } } });
+      assert.equal(flagged.error, undefined, JSON.stringify(flagged.error));
+      assert.deepEqual((await getLive(gm)).find((u) => u._id === dave.id)?.flags, { tabletop: { uid: "dave" }, other: { seen: true } });
+
       const d = await join(table.socket, dave.id, dave.password);
       assert.ok(d.ok, "dave refused right after live creation");
       const daveSocket = await connectAs(table.socket, d.cookie!);
@@ -727,8 +747,9 @@ test("players are counted live, and users are created and blocked without a rest
       daveSocket.on("disconnect", (reason) => (dropped = reason));
       await until("dave counted", async () => (await users(table.socket)) === 3);
 
-      // Blocking live ends what dave already has: his socket and his session.
-      const blocked = await setRoleLive(gm, dave.id, 0);
+      // Blocking live (role 0 and a password nobody knows) ends what dave already has: his socket
+      // and his session.
+      const blocked = await updateLive(gm, dave.id, { role: 0, password: "pw-blocked" });
       assert.equal(blocked.error, undefined, JSON.stringify(blocked.error));
       await until("dave's socket dropped", () => dropped !== "");
       assert.equal(dropped, "io server disconnect");
@@ -736,7 +757,14 @@ test("players are counted live, and users are created and blocked without a rest
       const old = await game(table.socket, d.cookie);
       assert.equal(old.status, 302, "dave's old session still opens the game");
       assert.equal((await join(table.socket, dave.id, dave.password)).ok, false, "dave joined after being blocked live");
+      assert.equal((await join(table.socket, dave.id, "pw-blocked")).ok, false, "blocked dave joined with the new password");
       assert.ok(gm.connected, "blocking dave dropped the Gamemaster's socket");
+
+      // Added back with a new password: that one joins, the old one does not.
+      const back = await updateLive(gm, dave.id, { role: 1, password: "pw-d2" });
+      assert.equal(back.error, undefined, JSON.stringify(back.error));
+      assert.equal((await join(table.socket, dave.id, "pw-d2")).ok, true, "dave refused with his new password");
+      assert.equal((await join(table.socket, dave.id, dave.password)).ok, false, "dave joined with his old password");
     } finally {
       gm.close();
       watcher.close();
@@ -749,9 +777,10 @@ test("players are counted live, and users are created and blocked without a rest
   // Live changes are on disk after the SIGTERM stop; Foundry hashed the plain password.
   const stored = (await readUsers(world)).find((u) => u._id === dave.id);
   assert.ok(stored, "dave missing from the world after stop");
-  assert.equal(stored.role, 0);
+  assert.equal(stored.role, 1);
   assert.match(stored.passwordSalt, /^[0-9a-f]{64}$/);
-  assert.equal(stored.password, hash(dave.password, stored.passwordSalt));
+  assert.equal(stored.password, hash("pw-d2", stored.passwordSalt));
+  assert.deepEqual(stored.flags, { tabletop: { uid: "dave" }, other: { seen: true } });
 });
 
 test("license: the key, then the EULA, write Config/license.json; nothing loads until it is signed", { timeout: 120_000, skip: LICENSE_ONLY_FAKE }, async () => {

@@ -60,7 +60,7 @@ export async function syncLive(table: Table, worldId: string, portalKey: string,
   try {
     const reply = await modify(gm, "get", { query: {}, broadcast: false }, []);
     const changes = planUsers((reply.result ?? []) as UserDoc[], desired, worldId, portalKey);
-    // Updates first: a rename frees a name a new user may need.
+    // In the plan's order: blocks, then updates (renames ordered), then the new users.
     for (const change of changes.filter((c) => !c.create)) {
       await modify(gm, "update", { updates: [fields(change)], diff: true }, secrets(change));
     }
