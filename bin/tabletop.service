@@ -1,0 +1,45 @@
+# The tabletop portal under systemd, installed by bin/service (design I6). Its settings
+# are in /etc/tabletop/tabletop.env (0600, root); until that file has content the unit
+# does not start (LXC template, VM image).
+[Unit]
+Description=tabletop: campaign portal for Foundry VTT
+Documentation=https://github.com/grethel-labs/tabletop
+After=network-online.target
+Wants=network-online.target
+ConditionFileNotEmpty=/etc/tabletop/tabletop.env
+
+[Service]
+Type=simple
+User=tabletop
+Group=tabletop
+WorkingDirectory=/opt/tabletop/current
+EnvironmentFile=/etc/tabletop/tabletop.env
+Environment=NODE_ENV=production
+Environment=TABLETOP_DATA_DIR=/var/lib/tabletop
+Environment=TABLETOP_CACHE_DIR=/var/lib/tabletop/cache
+ExecStart=/opt/tabletop/node/bin/node dist/main.js
+# Foundry's processes belong to the unit: they stop with it.
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=35
+Restart=on-failure
+RestartSec=5
+# 2: invalid configuration; starting again would not help.
+RestartPreventExitStatus=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/tabletop
+
+[Install]
+WantedBy=multi-user.target

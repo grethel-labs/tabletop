@@ -196,3 +196,24 @@ jobs:
         working-directory: scripts/checks
       - run: npm test
         working-directory: scripts/checks
+
+  host:
+    name: Host installer on ${{ matrix.runner }} (systemd, as root)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: The bundle
+        run: scripts/bundle.sh 0.0.0-ci "$RUNNER_TEMP/bundle"
+      - name: Install, again, back up, restore, upgrade and go back, stop, destroy
+        run: sudo scripts/ci-host.sh "$RUNNER_TEMP/bundle/tabletop-0.0.0-ci.tar.gz"
