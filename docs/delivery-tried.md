@@ -37,7 +37,8 @@ not offer).
   `ConditionResult=no`), a fresh machine id, and SSH host keys made by Proxmox at create.
 - Settings pushed with `pct push … --perms 0600`, then `bin/service apply --config`:
   `changed`, `started tabletop.service`; `health`: `healthy`; the main process
-  `/opt/tabletop/node/bin/node dist/main.js` runs as `tabletop`; `/healthz` → `{"ok":true}`.
+  `/opt/tabletop/node/bin/node dist/main.js` runs as `tabletop`; `/healthz` answers
+  `{"ok":true}`.
 - Found and fixed (PR #14):
   - every boot waited 2 minutes for `systemd-networkd-wait-online` (networkd does not
     manage the interface; ifupdown does) before tabletop started. Disabling it in the
@@ -47,18 +48,19 @@ not offer).
   - systemd reported itself degraded: mounts an unprivileged container cannot make, and
     Proxmox warns that systemd 257 needs `nesting=1`. The template masks the same units as
     Proxmox's Debian template, and the guide asks for `nesting=1`.
-- Tried again on 2026-12-19 with the template of PR #14's head (merged as 90b3e33) from CI (run 50542811802,
-  SHA-256 `308f8e3d…`), in a fresh 9604 from `pct create` with `nesting=1`: the first boot
-  reached `running` after 4 s with no failed units, wait-online off and a fresh machine id;
-  with the fake settings, `apply` started tabletop and `health` said `healthy`, the main
-  process running as `tabletop`; after `pct reboot`, `/healthz` answered after 5 s, system
-  `running`, no failed units.
+- Tried again on 2026-12-19 with the template of PR #14's head (merged as 90b3e33), from
+  CI run 50542811802 (SHA-256 `308f8e3d…`), in a fresh 9604 from `pct create` with
+  `nesting=1`: the first boot reached `running` after 4 s with no failed units,
+  wait-online off and a fresh machine id; with the fake settings, `apply` started tabletop
+  and `health` said `healthy`, the main process running as `tabletop`; after `pct reboot`,
+  `/healthz` answered after 5 s, system `running`, no failed units.
 
 ## Image
 
 - Under Podman in an unprivileged LXC (9602): not possible with OpsTend's `--userns=auto`;
-  an unprivileged LXC has only 65,536 ids to hand out, too few for another range. OpsTend runs Podman on the host. The
-  same run passes in CI on GitHub's runners (`scripts/ci-podman.sh`).
+  an unprivileged LXC has only 65,536 ids to hand out, too few for another range. OpsTend
+  runs Podman on the host. The same run passes in CI on GitHub's runners
+  (`scripts/ci-podman.sh`).
 - quality-guard (`--gate all-clean`) passed on the delivery files in 9602 (PR #10).
 
 ## VM image
