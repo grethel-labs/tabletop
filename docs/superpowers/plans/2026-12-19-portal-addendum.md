@@ -32,6 +32,11 @@ Plan 2's global constraints and the ledger's rulings R1–R17 hold. Added by the
 4. **SIGTERM with a table running.** Expect the Foundry child gone and exit `0` within 30 s, also when Foundry ignores SIGTERM. Pinned in Task A3.
 5. **Production install without dev dependencies.** `npm prune --omit=dev`, then `node dist/main.js`. Expect it to start: no import of `tsx`, `typescript` or test files. Pinned in Task A3.
 
+## Contract changes after approval (coordinator, 2026-12-19; B amends design I1/I2/I5)
+
+- **C1 Sandbox start (I1).** OpsTend's sandbox runs the image with random 48-hex `license_keys`, Foundry account and `admin_password`, no `public_url`, no `OPSTEND_DIRECTORY_*`, no OIDC and no internet. The portal starts and answers `/healthz` 200 anyway. Release download, license signing and "no sign-in method besides the admin" are states (admin page and `ctl status`), never exit 2. `public_url` is required only when OIDC is configured. Exit 2 stays for malformed values: bad port or number, `ldap://` URL, both LDAP sets, unreadable or missing CA, secrets under 16 characters, an incomplete LDAP or OIDC set. Owned by Tasks A1 (config) and A3/14 (main runs release, dnd5e and license steps after the server listens, in the background, recording their state).
+- **C2 Control command (I1/I5).** `node dist/ctl.js status|unload-all` prints `{"format":1,"data":…}`; on error `{"format":1,"error":"…"}` and exit 1. It talks to the running portal over the Unix socket `<TABLETOP_DATA_DIR>/portal/ctl.sock` (mode 0600, created by main, removed on stop). `status` data: `{tables: [{n, campaign: string|null, state, license}], release: {state, …}}`; `unload-all` runs `TableManager.unloadAll()` with the audit actor `ctl`. Owned by Task A3.
+
 ## Changes to plan 2's tasks
 
 ### Task 6 (fix round, in progress)
@@ -100,7 +105,8 @@ Rules:
 - Any `TABLETOP_LDAP_*` set → the `TABLETOP_LDAP_*` set is used and must be complete. If any `OPSTEND_DIRECTORY_*` is also set: `ConfigError` "ldap_* and OPSTEND_DIRECTORY_* are both set; use one".
 - `TABLETOP_LDAP_CA` is PEM text when it starts with `-----BEGIN`, else a path to a PEM file.
 - With LDAP: `url` must start with `ldaps://`; `ca` must be present and contain `-----BEGIN CERTIFICATE-----`; an unreadable CA file is a `ConfigError` naming the setting.
-- The "a sign-in method besides the admin" check counts an `OPSTEND_DIRECTORY_*` set as LDAP.
+- No sign-in method besides the admin is not an error (C1): `Config.signIn` lists `"ldap"`/`"oidc"` (maybe empty); Task 14's admin page and `ctl status` show it.
+- `public_url` is required only when OIDC is configured (C1); otherwise it defaults as now.
 - Also folds in Task 1's deferred minor: a bad integer joins the problem list instead of throwing alone.
 
 - [ ] **Step 1: Write the failing tests** in `test/config.test.ts`:
@@ -108,7 +114,8 @@ Rules:
   - `TABLETOP_LDAP_URL` with `OPSTEND_DIRECTORY_URL` throws `ConfigError` matching `/both set/`, and the message holds neither URL.
   - An `ldap://` URL throws naming `ldap_url`; a missing CA file throws naming `OPSTEND_DIRECTORY_CA_FILE`, and the message does not hold the value of `OPSTEND_DIRECTORY_TOKEN`.
   - `TABLETOP_LDAP_CA` as a path reads the file; as PEM text is used as is.
-  - Only `OPSTEND_DIRECTORY_*` set (no `TABLETOP_LDAP_*`, no OIDC) passes the sign-in-method check.
+  - The sandbox env (C1: `license_keys` two random 48-hex values, `admin_password` and `portal_key` 48 hex, Foundry account set, nothing else) loads without error, with `signIn` `[]`.
+  - OIDC set without `public_url` throws naming `public_url`.
   - `TABLETOP_PORT=x` and a missing `admin_password` together give one `ConfigError` naming both.
 - [ ] **Step 2: Run** `run-lxc.sh "npm test -- test/config.test.ts"`. Expected: FAIL.
 - [ ] **Step 3: Implement** in `src/config.ts`.
@@ -122,9 +129,9 @@ Decision 3 is implemented by Task 10 as changed above; no separate task.
 ### Task A3: Build and the process contract (I1)
 
 **Files:**
-- Create: `tsconfig.build.json`
+- Create: `tsconfig.build.json`, `src/ctl.ts`, `src/control.ts` (the socket server main starts)
 - Modify: `package.json`, `.gitignore` (`dist/`), `src/main.ts` (from Task 14)
-- Test: `test/main.test.ts` (extends Task 14's)
+- Test: `test/main.test.ts` (extends Task 14's), `test/ctl.test.ts`
 
 **Interfaces:**
 - Consumes: Task 14's `main`, Task 13's `TableManager.unloadAll(): Promise<void>` (add it there: stops every table in parallel, by the admin, with an audit line).
@@ -137,12 +144,16 @@ Decision 3 is implemented by Task 10 as changed above; no separate task.
 - Any other startup error → one line on stderr, exit `1`.
 - `SIGTERM`/`SIGINT` → close the server, `unloadAll()`, exit `0`. A guard timer at 28 s exits `1` if unloading hangs. A second signal is ignored while stopping.
 - Logs `listening on :<port>` once `/healthz` answers; `oidcWarnings(cfg)` at start.
+- Listens first, then runs `ensureRelease`, `installDnd5e` and the license flow in the background (C1); a failure is kept as that step's state for the admin page and `ctl status`, logged once, and does not stop the process.
+- Opens the control socket (C2) after the HTTP server, removes it on stop; a stale `ctl.sock` from a crash is removed at start.
 
 - [ ] **Step 1: Write the failing tests** in `test/main.test.ts` (each runs `npm run build` once in a `before`):
   - `dist/` holds `main.js` and no `*.test.js`; no file under `dist/` imports `tsx`, `typescript` or `../test/`.
   - `node dist/main.js` with fixture settings (fake release, fake site, no LDAP, OIDC issuer set) answers `GET /healthz` with 200 `{"ok":true}` and no `set-cookie`.
   - Without `TABLETOP_ADMIN_PASSWORD`: exit code 2, stderr names `admin_password`. With `TABLETOP_PORTAL_KEY` set to a 20-character marker and the admin password missing, stderr does not contain the marker.
   - With table 1 loaded on a stub release that ignores SIGTERM (Task 6's `stubborn`): `SIGTERM` → exit 0 within 30 s, the stub's pid gone.
+  - Sandbox start (C1): random 48-hex keys and admin password, no `public_url`, no LDAP/OIDC, fake site unreachable → `/healthz` 200, the process still runs after 5 s, and `ctl status` shows the release state as failed.
+  - `ctl.test.ts`: `node dist/ctl.js status` against a running main prints `{"format":1,"data":{...}}` with table 1 `campaign: null`; `unload-all` with table 1 loaded on the fake stops it and writes an audit line with `ctl`; with no portal running it prints `{"format":1,"error":...}` and exits 1; `ctl.sock` has mode 0600 and is gone after SIGTERM; an unknown command exits 1.
   - Data dir and cache dir under a temp root; after start and stop, nothing was written outside them (compare a snapshot of the temp root's siblings and `cwd`).
 - [ ] **Step 2: Run** `run-lxc.sh "npm test -- test/main.test.ts"`. Expected: FAIL.
 - [ ] **Step 3: Implement.** `Table`'s `stopMs` stays 15 s, so a parallel `unloadAll` fits in 30 s.
