@@ -1,0 +1,14 @@
+parts:
+  - path: .
+    kind: service
+  - path: bin
+    kind: cli
+  - path: container
+    kind: infra
+  - path: scripts
+    kind: infra
+  - path: docs
+    kind: docs
+exclude:
+  - path: spike
+    reason: "throwaway Foundry spike, kept unchanged as the evidence behind docs/foundry-contract.md"

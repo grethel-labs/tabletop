@@ -121,6 +121,12 @@ group signing in through OpenID Connect because authentik knows them.
 
 ## Interfaces
 
+Amended on 2026-12-19 by the coordinator after delivery's plan (answers Q1–Q5): the
+sandbox start and the control command (I1), `public_url` and `ldap_ca` (I2), the port,
+the issuer host and the actions (I5), and releases published as normal releases from
+0.1.0 on, because OpsTend's discovery reads only GitHub's latest release, never a
+pre-release.
+
 The fixed contract between the portal (sub-chat A), delivery (sub-chat B) and the fleet.
 
 ### I1. Portal process (A provides, B uses)
@@ -136,7 +142,9 @@ The fixed contract between the portal (sub-chat A), delivery (sub-chat B) and th
 | User | runs as any non-root UID; needs no capabilities; root file system may be read-only; `/tmp` writable (tmpfs) |
 | Stop | `SIGTERM` → unloads every table, exits `0` within 30 s; `SIGKILL` after that is safe (tables start empty, stale state is cleaned at start) |
 | Logs | stdout and stderr, one line per event, never a secret value |
-| Exit codes | `0` stopped; `2` invalid configuration (message names the setting, never its value); `1` anything else |
+| Exit codes | `0` stopped; `2` invalid configuration (message names the setting, never its value): malformed values only; `1` anything else |
+| Sandbox start | starts and answers `/healthz` in OpsTend's sandbox: random 48-hex values for every secret, no `public_url`, no Directory, no OIDC, no internet. A failed download, an unusable license key or a missing sign-in method is a state on the admin page and in `status`, never exit `2` |
+| Control | `node dist/ctl.js status\|unload-all` prints `{"format":1,"data":…}` (OpsTend's panel envelope); it talks to the running portal over the Unix socket `<TABLETOP_DATA_DIR>/portal/ctl.sock` (mode 0600, owner the portal's UID). Used by the adapter's actions, which run in a one-off container beside the service |
 
 ### I2. Settings (A reads, B maps in the adapter and in `/etc/tabletop/tabletop.env`)
 
@@ -150,11 +158,11 @@ an OpsTend secret setting; `generated` means OpsTend makes it.
 | `foundry_version` | string | `14.371` | full build |
 | `admin_password` | secret, entered | – | emergency admin `admin`, at least 16 characters |
 | `portal_key` | secret, generated | – | at least 16 characters; root of sessions and derived passwords |
-| `public_url` | string | – | e.g. `https://tabletop.example.org`; required under OpsTend |
+| `public_url` | string | – | e.g. `https://tabletop.example.org`; required only when OIDC is configured |
 | `group` | string | `tabletop` | the Directory group |
 | `trusted_proxies` | string | – | CIDRs of the entry, comma-separated |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | string, string, secret | – | from identity's `client-key-add` |
-| `ldap_url`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_user_base`, `ldap_group_base`, `ldap_ca` | | – | for VM and LXC; under OpsTend unset |
+| `ldap_url`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_user_base`, `ldap_group_base`, `ldap_ca` | | – | for VM and LXC; under OpsTend unset. `ldap_ca` is PEM text or a path to a PEM file |
 | `membership_refresh_minutes` | number | `15` | |
 | `port`, `data_dir`, `cache_dir` | | `8080`, `/data`, `/data/cache` | |
 
@@ -198,17 +206,21 @@ connection is a configuration error.
 - Adapter id `tabletop`, one service `portal`, image
   `ghcr.io/grethel-labs/tabletop:<version>@sha256:<digest>`.
 - Volumes `data` at `/data` (backup) and `cache` at `/data/cache` (no backup).
-- Port `8080`, `exposure: public` with the `hostname` setting when the owner publishes
-  it (limited to address ranges); `lan` until then.
+- Port `8080`, `exposure: lan`. OpsTend refuses `exposure: public` and `lan: true` in an
+  adapter found from a GitHub source; the owner publishes the port under a host name with
+  Settings → Public access (address ranges, optional sign-in).
 - `uses: [{slot: directory, scope: read}]`.
 - Settings as in I2 (same names), `read_only: true`, health `GET /healthz`.
 - Network `egress: allowlist` with the hosts in foundry-contract.md, Egress: run time
   `api.foundryvtt.com`, download `foundryvtt.com`, `r2.foundryvtt.com`, packages
   `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`,
-  `objects.githubusercontent.com`. `lan: true` only if the identity issuer is not
-  reachable otherwise (B finds out and says why).
+  `objects.githubusercontent.com`. The identity issuer's host differs per fleet and cannot
+  be in a public adapter: the owner adds it to the allowed hosts at installation. If that
+  name resolves to a private address, or the entry runs on the same host, the outbound
+  proxy cannot reach it (B checks the live fleet's DNS).
 - Memory: about 1 GB per table plus 512 MB; the portal refuses tables that do not fit.
-- At least one test (`/healthz`); actions: show status, unload all tables.
+- At least one test (`/healthz`); actions: show status, unload all tables (through
+  `dist/ctl.js`, I1; until it exists the adapter has the health test only).
 
 ### I6. Host installer (B provides)
 

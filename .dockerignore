@@ -1,0 +1,16 @@
+# Only what the image build needs: the portal's sources and package files, LICENSE and
+# container/. Nothing of Foundry, no local data, no secrets.
+.git
+.github
+.local
+**/node_modules
+dist
+docs
+spike
+test
+integration
+bin
+examples
+scripts
+*.log
+*.env

@@ -1,0 +1,151 @@
+# yaml-language-server: $schema=./adapter.schema.json
+# OpsTend adapter for tabletop: a campaign portal for Foundry VTT. See README.md in this
+# directory. Source: https://github.com/grethel-labs/tabletop (integration/opstend/adapter.yaml)
+# Each release attaches this file as opstend-adapter.yaml with the image pinned by tag
+# and digest; until the first release the image here is a placeholder.
+id: tabletop
+name: Tabletop (Foundry VTT)
+version: "0.1.0"
+description: >-
+  A campaign portal for Foundry VTT: people of the fleet sign in, see their campaigns,
+  load one onto a table and join with one click. One table per Foundry license key.
+category: games
+homepage: https://github.com/grethel-labs/tabletop
+
+uses:
+  # A read-only account of the Directory (FreeIPA): sign-in by password, the group's
+  # members, and admission of OpenID Connect sign-ins.
+  - {slot: directory, scope: read, service: portal}
+
+services:
+  - name: portal
+    image: ghcr.io/grethel-labs/tabletop:unreleased
+    ports:
+      # Plain HTTP. The owner publishes it under a host name with Settings → Public
+      # access (address ranges, optional sign-in); the entry speaks HTTPS.
+      - {container: 8080, exposure: lan}
+    volumes:
+      - {name: data, path: /data, backup: true}
+      # The downloaded Foundry release and packages: made again by download.
+      - {name: cache, path: /data/cache, backup: false}
+    cpus: 2
+    # About 1 GB per table and 512 MB for the portal: two tables. The portal refuses to
+    # load a table that does not fit.
+    memory_mb: 2560
+    read_only: true
+
+settings:
+  - name: license_keys
+    label: Foundry license keys
+    type: secret
+    required: true
+    env: TABLETOP_LICENSE_KEYS
+    help: >-
+      Comma-separated; one table per key. A key runs in one place only: stop every
+      other Foundry that uses it first.
+  - name: foundry_username
+    label: foundryvtt.com user name
+    type: secret
+    required: true
+    env: TABLETOP_FOUNDRY_USERNAME
+    help: The account that downloads the Foundry release, at the first start and for updates.
+  - name: foundry_password
+    label: foundryvtt.com password
+    type: secret
+    required: true
+    env: TABLETOP_FOUNDRY_PASSWORD
+  - name: foundry_version
+    label: Foundry build
+    type: string
+    default: "14.371"
+    env: TABLETOP_FOUNDRY_VERSION
+    help: The full build, such as 14.371.
+  - name: admin_password
+    label: Password of the emergency admin
+    type: secret
+    required: true
+    env: TABLETOP_ADMIN_PASSWORD
+    help: >-
+      At least 16 characters. The account admin works without the Directory and accepts
+      Foundry's license agreement.
+  - name: portal_key
+    label: Key of the portal's sessions
+    type: secret
+    required: true
+    generate: true
+    env: TABLETOP_PORTAL_KEY
+  - name: public_url
+    label: Address of the portal
+    type: string
+    env: TABLETOP_PUBLIC_URL
+    help: >-
+      With https:// and without a path, for example https://tabletop.example.org: the
+      name the portal is published under. Needed for OpenID Connect.
+  - name: group
+    label: Group of the players
+    type: string
+    default: tabletop
+    env: TABLETOP_GROUP
+    help: The Directory group whose members may sign in.
+  - name: trusted_proxies
+    label: Addresses of the public entry
+    type: string
+    env: TABLETOP_TRUSTED_PROXIES
+    help: Comma-separated CIDRs whose forwarded headers the portal believes.
+  - name: oidc_issuer
+    label: OpenID Connect issuer
+    type: string
+    env: TABLETOP_OIDC_ISSUER
+    help: Printed by the identity service's action client-key-add.
+  - name: oidc_client_id
+    label: OpenID Connect client id
+    type: string
+    env: TABLETOP_OIDC_CLIENT_ID
+  - name: oidc_client_secret
+    label: OpenID Connect client secret
+    type: secret
+    env: TABLETOP_OIDC_CLIENT_SECRET
+  - name: membership_refresh_minutes
+    label: Minutes between checks of the group's members
+    type: number
+    default: 15
+    env: TABLETOP_MEMBERSHIP_REFRESH_MINUTES
+
+resources: {cpus: 2, memory_mb: 2560, storage_gb: 20}
+
+network:
+  egress: allowlist
+  egress_hosts:
+    # Foundry: license signing, update check, package authentication; the release download.
+    - foundryvtt.com
+    - api.foundryvtt.com
+    - r2.foundryvtt.com
+    # Game systems and modules from GitHub releases.
+    - github.com
+    - raw.githubusercontent.com
+    - release-assets.githubusercontent.com
+    - objects.githubusercontent.com
+
+tests:
+  - {name: The portal answers, service: portal, port: 8080, path: /healthz, expect_status: [200], expect_text: '"ok":true'}
+
+# The first start downloads the Foundry release and the dnd5e system.
+first_start: {download_gb: 0.4}
+
+update: minor
+architectures: [amd64, arm64]
+notes:
+  - >-
+    Add the host name of the fleet's sign-in (the identity service) to the allowed hosts
+    when installing; the portal asks it for OpenID Connect. A name that resolves to a
+    private address cannot be reached this way.
+  - >-
+    In the Directory panel, add the group tabletop and its members. With the identity
+    service, run its action client-key-add tabletop with the address of the portal and
+    /signin/oidc/callback, and enter the issuer, client id and secret it prints.
+  - >-
+    Publish port 8080 under the portal's host name with Settings → Public access,
+    limited to your networks' address ranges, and set "Address of the portal" to it.
+  - >-
+    The emergency admin accepts Foundry's license agreement in the portal once per
+    table; the portal never accepts it alone.
