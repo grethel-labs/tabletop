@@ -73,10 +73,10 @@ ok "sealed, with OpsTend's sandbox settings (no public_url, no Directory, no int
 log=$(docker logs "$P" 2>&1)
 grep -q 'listening on :8080' <<< "$log" || fail "the log does not say 'listening on :8080'"
 ok "the log says it listens"
-while IFS='=' read -r _ value; do
+while read -r value; do
   if grep -q -F "$value" <<< "$log"; then fail "a secret value is in the log"; fi
-done < "$WORK/sandbox.env"
-ok "no setting value in the log"
+done < <(secret_values "$WORK/sandbox.env")
+ok "no secret value in the log"
 [ "$(docker exec "$P" id -u)" = 1000 ] || fail "the process does not run as 1000"
 [ "$(zombies_inside docker "$P")" = 0 ] || fail "a zombie process"
 if [ "$STUB" = stub ]; then
@@ -122,9 +122,10 @@ code=$?
 set -e
 [ "$code" = 2 ] || { cat "$WORK/bad.log" >&2; fail "without admin_password the exit code is $code, not 2"; }
 grep -q admin_password "$WORK/bad.log" || fail "the message does not name admin_password"
-while IFS='=' read -r _ value; do
-  if grep -q -F "$value" "$WORK/bad.log"; then fail "a secret value is in the message"; fi
-done < "$WORK/bad.env"
+bad_log=$(cat "$WORK/bad.log")
+while read -r value; do
+  if grep -q -F "$value" <<< "$bad_log"; then fail "a secret value is in the message"; fi
+done < <(secret_values "$WORK/bad.env")
 ok "without admin_password: exit 2, the setting named, no value shown"
 
 printf '\nall image checks passed\n'

@@ -25,6 +25,12 @@ sandbox_env() {
   chmod 600 "$1"
 }
 
+# The secret values of a settings file, one per line: only these must never be shown.
+# The plain settings (group "tabletop", version, minutes) may well appear in a message.
+secret_values() {
+  sed -n -E 's/^TABLETOP_(LICENSE_KEYS|FOUNDRY_USERNAME|FOUNDRY_PASSWORD|ADMIN_PASSWORD|PORTAL_KEY|OIDC_CLIENT_SECRET)=(.+)$/\2/p' "$1"
+}
+
 # A request from inside the container, so the container needs no network: prints the
 # body, fails unless the status is 200.
 healthz_inside() { # RUNTIME CONTAINER [PORT]
