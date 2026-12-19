@@ -86,12 +86,15 @@ settings:
     type: string
     default: tabletop
     env: TABLETOP_GROUP
-    help: The Directory group whose members may sign in.
+    help: The Directory group whose members may sign in. Only direct members count.
   - name: trusted_proxies
     label: Addresses of the public entry
     type: string
     env: TABLETOP_TRUSTED_PROXIES
-    help: Comma-separated CIDRs whose forwarded headers the portal believes.
+    help: >-
+      Comma-separated CIDRs the public entry connects from; only their forwarded headers
+      are believed. Without it all players share one address for the sign-in limit. See
+      integration/opstend/README.md for how to find the entry's address.
   - name: oidc_issuer
     label: OpenID Connect issuer
     type: string
