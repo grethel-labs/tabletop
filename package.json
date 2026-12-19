@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "classic-level": "^3.0.0",
+    "ldapts": "^9.3.6",
     "socket.io-client": "^4.8.4",
     "yauzl": "^3.4.0"
   }
