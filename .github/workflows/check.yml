@@ -217,3 +217,35 @@ jobs:
         run: scripts/bundle.sh 0.0.0-ci "$RUNNER_TEMP/bundle"
       - name: Install, again, back up, restore, upgrade and go back, stop, destroy
         run: sudo scripts/ci-host.sh "$RUNNER_TEMP/bundle/tabletop-0.0.0-ci.tar.gz"
+
+  builds:
+    name: LXC template and VM image (amd64; the VM booted in QEMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: The bundle
+        run: scripts/bundle.sh 0.0.0-ci "$RUNNER_TEMP/out"
+      - name: LXC template
+        run: scripts/build-lxc.sh "$RUNNER_TEMP/out/tabletop-0.0.0-ci.tar.gz" "$RUNNER_TEMP/out"
+      - name: Tools for the VM image
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            libguestfs-tools qemu-system-x86 qemu-utils genisoimage
+          # libguestfs reads the host's kernel; Ubuntu keeps it readable by root only.
+          sudo chmod 0644 /boot/vmlinuz-*
+          # KVM for QEMU, when the runner offers it.
+          if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+      - name: VM image
+        run: sudo scripts/build-vm.sh "$RUNNER_TEMP/out/tabletop-0.0.0-ci.tar.gz" "$RUNNER_TEMP/out"
+      - name: Boot the VM image with cloud-init settings and wait for /healthz
+        run: sudo scripts/ci-vm.sh "$RUNNER_TEMP/out/tabletop-0.0.0-ci-vm-amd64.qcow2"
+      - name: Sizes
+        run: ls -l "$RUNNER_TEMP/out"

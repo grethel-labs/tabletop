@@ -1,0 +1,18 @@
+#!/bin/sh
+# Runs inside the privileged Debian container of scripts/build-lxc.sh: builds the root
+# file system with mmdebstrap and installs the bundle in it with bin/service apply
+# --stage. Reads /in/bundle.tar.gz, writes /out/$TARGET.
+set -eu
+: "${TARGET:?}" "${VERSION:?}"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q >&2
+apt-get install -y -q --no-install-recommends mmdebstrap zstd ca-certificates >&2
+
+mmdebstrap --mode=root --variant=important --architectures=amd64 \
+  --include=systemd-sysv,ifupdown,iproute2,iputils-ping,netbase,ca-certificates,curl,xz-utils,less \
+  --customize-hook="copy-in /in/bundle.tar.gz /root" \
+  --customize-hook="chroot \"\$1\" sh -euc 'cd /root && tar -xzf bundle.tar.gz && tabletop-$VERSION/bin/service apply --stage --format json && rm -rf bundle.tar.gz tabletop-$VERSION'" \
+  --customize-hook="echo tabletop > \"\$1/etc/hostname\"" \
+  --customize-hook="truncate -s 0 \"\$1/etc/machine-id\"" \
+  --customize-hook="rm -f \"\$1\"/etc/ssh/ssh_host_*" \
+  trixie "/out/$TARGET" http://deb.debian.org/debian >&2
