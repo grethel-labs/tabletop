@@ -1,0 +1,13 @@
+{
+  "name": "tabletop-delivery-checks",
+  "private": true,
+  "type": "module",
+  "description": "Checks of the delivery files (adapter, installer). Not part of the portal.",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 ./*.test.mjs"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "yaml": "2.9.1"
+  }
+}
