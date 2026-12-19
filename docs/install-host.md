@@ -52,7 +52,7 @@ unit, starts it and waits for `/healthz`. Run it again and it changes nothing.
 
 ```bash
 pct create <id> local:vztmpl/tabletop-<version>-lxc-amd64.tar.zst \
-  --unprivileged 1 --ostype debian --hostname tabletop \
+  --unprivileged 1 --features nesting=1 --ostype debian --hostname tabletop \
   --cores 2 --memory 2560 --rootfs local-lvm:20 \
   --net0 name=eth0,bridge=<bridge>,ip=dhcp
 pct start <id>
@@ -68,6 +68,8 @@ pct exec <id> -- rm /root/tabletop.env
 ```
 
 The template has an empty machine id and no SSH host keys; each container gets its own.
+`nesting=1` is what Proxmox asks for with Debian 13's systemd 257; without it the
+container runs, but systemd reports itself degraded.
 
 ## From the VM image
 
