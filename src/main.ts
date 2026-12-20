@@ -12,6 +12,7 @@ import { CampaignStore } from "./campaigns.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
 import { exitWhenDrained } from "./exit.ts";
 import { clearStale, type Command, ControlError, controlPath, serveControl } from "./control.ts";
+import { repeatedKeysLine } from "./foundry/license.ts";
 import { releaseDir } from "./foundry/release.ts";
 import { ensureLayout } from "./layout.ts";
 import { Membership } from "./membership.ts";
@@ -39,6 +40,8 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<Running> {
   await clearStale(ctlSocket);
   const brand = readBrand(BRAND_DIR, log);
   if (cfg.oidc) for (const warning of oidcWarnings(cfg)) log(`oidc: ${warning}`);
+  const repeated = repeatedKeysLine(cfg.licenseKeys);
+  if (repeated !== undefined) log(repeated);
 
   const campaigns = new CampaignStore(layout, { coreVersion: cfg.foundryVersion, systemVersion: cfg.dnd5e.tag.replace(/^release-/, "") });
   const people = new People(layout);

@@ -198,11 +198,9 @@ export function loadConfig(
   const foundryVersion = get("foundry_version") ?? "14.371";
   if (!/^\d+\.\d+$/.test(foundryVersion)) problems.push("foundry_version must be a generation and a build, both whole numbers, joined by a dot");
 
-  // One process per key (spec anti-goal): a key listed twice would run two tables on it.
+  // A key listed twice is not a ConfigError (design I2: a key never exits 2); the later table
+  // stays off (license state duplicate-key).
   const licenseKeys = list("license_keys");
-  if (new Set(licenseKeys.map(normalizeKey)).size !== licenseKeys.length) {
-    problems.push("license_keys lists a key more than once; each table needs its own key");
-  }
 
   const trustedProxies = list("trusted_proxies");
   if (!trustedProxies.every(isAddressOrCidr)) problems.push("trusted_proxies must list IP addresses or CIDR ranges, separated by commas");

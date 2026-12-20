@@ -48,6 +48,7 @@ interface Options {
   memoryMax?: string;
   directory?: () => Promise<Person[]>;
   maxUpload?: number;
+  licenseKeys?: string[];
 }
 
 function setup(o: Options = {}) {
@@ -73,7 +74,7 @@ function setup(o: Options = {}) {
     cacheDir: resolve(root, "cache"),
     port: 8080,
     foundryVersion: "14.371",
-    licenseKeys: SECRETS.licenseKeys,
+    licenseKeys: o.licenseKeys ?? SECRETS.licenseKeys,
     group: "tabletop",
     publicUrl: "http://localhost:8080",
     ldap: { url: "ldaps://ldap.test", ca: "-----BEGIN CERTIFICATE-----", bindDn: "uid=r", bindPassword: SECRETS.bindPassword, userBase: "cn=users", groupBase: "cn=groups" },
@@ -532,4 +533,35 @@ test("a license key changed in the settings: the table never starts, /admin and 
   assert.equal(s.admin.status().tables[0]!.license, "signed");
   assert.equal(JSON.parse(readFileSync(file, "utf8")).license, SECRETS.licenseKeys[0]);
   assert.equal(s.manager.table(1)!.pid, undefined, "table 1 was left running");
+});
+
+test("a key that repeats an earlier table's leaves the later table off: never given its key, signed or started; load refused; /admin and status say so", { timeout: 60_000 }, async () => {
+  const [k1, k2] = SECRETS.licenseKeys as [string, string];
+  const repeat = `${k1.slice(0, 12).toLowerCase()}-${k1.slice(12)}`;
+  const s = setup({ licenseKeys: [k1, k2, repeat] });
+  await s.admin.start();
+  s.admin.acceptEula("admin", createHash("sha256").update(s.admin.eula()!).digest("hex"));
+  await s.admin.idle();
+  assert.deepEqual(s.admin.status().tables.map((t) => t.license), ["signed", "signed", "duplicate-key"]);
+  assert.equal(existsSync(resolve(s.layout.tables, "3/Config/license.json")), false, "table 3 was given its key");
+  assert.equal(s.manager.table(3)!.lastExit, undefined, "table 3 was started");
+  assert.deepEqual(s.manager.table(3)!.log(), [], "table 3 was started");
+  assert.equal(s.admin.status().tables[2]!.error, undefined);
+
+  const { id } = s.store.create("Lost Mine", "alice");
+  await assert.rejects(
+    s.manager.load(person("alice", "Alice A"), id, 3),
+    (e: unknown) => e instanceof TableRefused && e.message === "This table's license key is the same as table 1's; one key runs one table.",
+  );
+  assert.equal(s.manager.table(3)!.pid, undefined);
+  assert.deepEqual((await s.manager.views()).map((v) => v.blocked), [undefined, undefined, "setup"]);
+  assert.equal((controlStatus(s.admin.status(), await s.manager.views(), []) as { tables: { license: string }[] }).tables[2]!.license, "duplicate-key");
+
+  const admin = await signInAdmin(s.app);
+  const page = (await get(s.app, admin, "/admin")).body;
+  assert.match(page, /<td>Table 3<\/td><td>Its key in the settings is an earlier table&#39;s too; one key runs one table, so this one stays off/);
+  assert.doesNotMatch(page, /license-reset/);
+  for (const secret of [k1, k2, repeat]) assert.ok(!page.includes(secret), "the admin page shows a key");
+  assert.equal((await post(s.app, admin, "/admin/tables/3/license-reset")).statusCode, 409);
+  assert.equal(existsSync(resolve(s.layout.tables, "3/Config/license.json")), false);
 });

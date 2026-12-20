@@ -175,6 +175,34 @@ test("a release that cannot be downloaded is a state: /healthz answers, the proc
   }
 });
 
+test("a repeated license key: main starts, logs one line naming the tables and no key, and ctl status shows the later table off", { timeout: 60_000 }, async () => {
+  const f = await fixture();
+  const key = SECRETS.licenseKey;
+  const repeat = `${key.slice(0, 8).toLowerCase()} ${key.slice(8, 16)}-${key.slice(16)}`;
+  const r = run({ ...f.env, TABLETOP_LICENSE_KEYS: `${key},${repeat}` }, f.root);
+  try {
+    assert.equal((await healthy(r, f.port)).status, 200);
+    let tables: { n: number; license: string }[] | undefined;
+    let printed = "";
+    await until("ctl status", async () => {
+      const got = await ctl(f.env.TABLETOP_DATA_DIR!, "status");
+      printed += got.out + got.err;
+      tables = got.code === 0 ? JSON.parse(got.out).data.tables : undefined;
+      return tables !== undefined;
+    });
+    assert.equal(tables![1]!.license, "duplicate-key");
+    const said = r.out() + r.err();
+    const lines = said.split("\n").filter((l) => l.includes("repeats a key"));
+    assert.equal(lines.length, 1, said);
+    assert.match(lines[0]!, /\(table 2 as table 1\)/);
+    for (const v of [key, repeat]) assert.ok(!said.includes(v) && !printed.includes(v), "a key was printed");
+    r.child.kill("SIGTERM");
+    assert.equal((await r.exited).code, 0, r.err());
+  } finally {
+    kill(r, f);
+  }
+});
+
 test("the sandbox start (C1): random secrets, no public_url, no Directory, no OIDC, no internet: /healthz answers and status shows the release failed", { timeout: 60_000 }, async () => {
   const f = await fixture({ release: "none" });
   const env: Record<string, string> = {

@@ -21,6 +21,7 @@ const LICENSE: Record<TableSetup["license"], string> = {
   "needs-eula": "Key applied; EULA not signed",
   signed: "Signed",
   "key-changed": "The key in the settings changed; this table holds the old key's license and does not start",
+  "duplicate-key": "Its key in the settings is an earlier table's too; one key runs one table, so this one stays off",
 };
 
 // A byte count as the admin reads it: "1 GiB", "256 MiB" or "1000 bytes".

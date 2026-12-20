@@ -12,7 +12,27 @@ import type { Table } from "./table.ts";
 
 // key-changed: the table holds the license of a key the settings no longer name for it. Such a
 // table never starts until the admin resets its license (the stored file goes to the trash).
-export type LicenseState = "none" | "needs-eula" | "signed" | "key-changed";
+// duplicate-key: the settings name the table's key for an earlier table too; one key runs one
+// table, so this one is never started, given its key or signed.
+export type LicenseState = "none" | "needs-eula" | "signed" | "key-changed" | "duplicate-key";
+
+// The earlier table whose key (spaces, dashes and case aside) table n's key repeats, if any.
+export function duplicateOf(keys: readonly string[], n: number): number | undefined {
+  const key = keys[n - 1];
+  if (key === undefined) return undefined;
+  const at = keys.findIndex((k) => normalizeKey(k) === normalizeKey(key));
+  return at + 1 < n ? at + 1 : undefined;
+}
+
+// The start's one line about repeated keys: the tables, never a key. Undefined when none repeats.
+export function repeatedKeysLine(keys: readonly string[]): string | undefined {
+  const pairs = keys.flatMap((_k, i) => {
+    const m = duplicateOf(keys, i + 1);
+    return m === undefined ? [] : [`table ${i + 1} as table ${m}`];
+  });
+  if (pairs.length === 0) return undefined;
+  return `license: license_keys repeats a key (${pairs.join(", ")}); one key runs one table, so ${pairs.length === 1 ? "that table stays" : "those tables stay"} off`;
+}
 
 export interface LicenseResult {
   state: LicenseState;
