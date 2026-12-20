@@ -2,14 +2,14 @@
 # Tries the image with Docker the way it must run: as UID 1000, sealed (read-only root,
 # no capabilities, no network), with the throwaway settings of OpsTend's sandbox.
 #
-#   scripts/ci-container.sh IMAGE [stub]
+#   scripts/ci-container.sh IMAGE
 #
-# "stub" when the image holds scripts/stub-portal: it then also loads a stand-in table
-# whose process ignores SIGTERM, to try the stop with a child process.
+# The stop is tried with a process in the container that ignores SIGTERM. That the
+# portal stops its Foundry processes (also one that ignores SIGTERM) is the portal's own
+# test (test/main.test.ts).
 set -euo pipefail
 
-IMAGE=${1:?usage: ci-container.sh IMAGE [stub]}
-STUB=${2:-}
+IMAGE=${1:?usage: ci-container.sh IMAGE}
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/lib.sh
 . "$HERE/lib.sh"
@@ -65,11 +65,9 @@ ok "no Foundry, no license, no key; the built portal and its marks, without its 
 
 # --- Sealed, with the sandbox's settings ----------------------------------------------
 sandbox_env "$WORK/sandbox.env"
-extra=()
-[ "$STUB" = stub ] && extra=(--env TABLETOP_STUB_TABLE=1)
 docker run --detach --name "$P" "${SEALED[@]}" \
   --volume "$P-data:/data" --volume "$P-cache:/data/cache" \
-  --env-file "$WORK/sandbox.env" "${extra[@]}" "$IMAGE" >/dev/null
+  --env-file "$WORK/sandbox.env" "$IMAGE" >/dev/null
 wait_healthy docker "$P" 120
 ok "sealed, with OpsTend's sandbox settings (no public_url, no Directory, no internet): /healthz answers"
 log=$(docker logs "$P" 2>&1)
@@ -81,11 +79,11 @@ done < <(secret_values "$WORK/sandbox.env")
 ok "no secret value in the log"
 [ "$(docker exec "$P" id -u)" = 1000 ] || fail "the process does not run as 1000"
 [ "$(zombies_inside docker "$P")" = 0 ] || fail "a zombie process"
-if [ "$STUB" = stub ]; then
-  procs=$(processes_inside docker "$P")
-  grep -q -F "process.on('SIGTERM'" <<< "$procs" || { echo "$procs"; fail "the stand-in table does not run"; }
-  ok "the stand-in table runs as a child process; no zombie"
-fi
+docker exec --detach "$P" /usr/local/bin/node -e "process.on('SIGTERM', () => {}); setInterval(() => {}, 1e9)"
+sleep 1
+procs=$(processes_inside docker "$P")
+grep -q -F "process.on('SIGTERM'" <<< "$procs" || { echo "$procs"; fail "the process that ignores SIGTERM does not run"; }
+ok "no zombie; a process that ignores SIGTERM runs beside the portal"
 
 # --- Stop -----------------------------------------------------------------------------
 start=$(date +%s)
@@ -94,7 +92,7 @@ took=$(( $(date +%s) - start ))
 code=$(docker inspect -f '{{.State.ExitCode}}' "$P")
 [ "$code" = 0 ] || { docker logs "$P" >&2; fail "stopped with exit code $code"; }
 [ "$took" -le 30 ] || fail "the stop took ${took} s"
-ok "SIGTERM: exit 0 after ${took} s${STUB:+, with a table process that ignores SIGTERM}"
+ok "SIGTERM: exit 0 after ${took} s, with a process that ignores SIGTERM"
 
 # Data written before the stop is still there for the next start.
 docker run --rm --volume "$P-data:/data" --entrypoint /bin/sh "$IMAGE" -c 'test -d /data/portal' \

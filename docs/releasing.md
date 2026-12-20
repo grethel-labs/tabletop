@@ -25,8 +25,7 @@ Nobody tags by hand: `.github/workflows/release.yml` decides on every push to `m
 3. **image** (amd64 on `ubuntu-24.04`, arm64 on `ubuntu-24.04-arm`): builds the image,
    tries it sealed with `scripts/ci-container.sh` (OpsTend's sandbox settings, no network,
    read-only, stop within 30 s), checks it says its version, then pushes exactly that
-   build to `ghcr.io/grethel-labs/tabletop` by digest. It refuses the stand-in
-   `scripts/stub-portal`.
+   build to `ghcr.io/grethel-labs/tabletop` by digest.
 4. **manifest**: one index for both architectures tagged `<version>` (no `latest`),
    signed with cosign (keyless), a CycloneDX SBOM attached as an attestation, build
    provenance; then `scripts/release-adapter.sh` writes `opstend-adapter.yaml` with the

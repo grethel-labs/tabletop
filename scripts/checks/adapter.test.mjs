@@ -136,6 +136,16 @@ describe("the OpsTend adapter", () => {
     }
   });
 
+  it("offers the design's two actions: status only reads, unload-all changes (I5)", () => {
+    const actions = new Map((adapter.actions ?? []).map((a) => [a.id, a]));
+    assert.deepEqual([...actions.keys()], ["status", "unload-all"]);
+    assert.deepEqual(actions.get("status").command.slice(2), ["status"]);
+    assert.equal(actions.get("status").read, true);
+    assert.deepEqual(actions.get("unload-all").command.slice(2), ["unload-all"]);
+    assert.notEqual(actions.get("unload-all").read, true);
+    for (const action of actions.values()) assert.equal(action.service, "portal");
+  });
+
   it("uses no YAML anchors or aliases", () => {
     assert.doesNotMatch(raw, /(^|\s)[&*][A-Za-z0-9_-]+/m);
   });

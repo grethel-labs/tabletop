@@ -5,8 +5,7 @@
 #
 #   docker build -f container/Dockerfile -t tabletop .
 #
-# The build context is the repository root (or, in CI before the portal has a build,
-# scripts/stub-portal with container/ copied in).
+# The build context is the repository root.
 
 # debian:trixie-20261218-slim
 ARG BASE=docker.io/library/debian@sha256:00c35bfc1a290d7051b4578277483e0d386a7e89d18490173875d510fb2688cb

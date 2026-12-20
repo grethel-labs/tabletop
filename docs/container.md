@@ -56,9 +56,8 @@ portal reads itself. See [integration/opstend/README.md](../integration/opstend/
 
 ## Tried
 
-In CI on every pull request, on amd64 and arm64 runners, with fake settings and, until the
-portal has a `build` script, the stand-in `scripts/stub-portal`
-([ci-container.sh](../scripts/ci-container.sh), [ci-podman.sh](../scripts/ci-podman.sh)):
+In CI on every pull request, on amd64 and arm64 runners, with fake settings and the built
+portal, without Foundry ([ci-container.sh](../scripts/ci-container.sh), [ci-podman.sh](../scripts/ci-podman.sh)):
 
 - runs as 1000:1000 under `tini`, with the OCI labels `source`, `revision` and `version`;
   nothing but `PATH`, `NODE_ENV` and the two data directories in its environment;
@@ -67,12 +66,14 @@ portal has a `build` script, the stand-in `scripts/stub-portal`
 - sealed as OpsTend's sandbox runs it (read-only, no capabilities, no network, a
   throwaway 48-hex value for each secret): `/healthz` answers, the log says it listens and
   holds no secret value;
-- `SIGTERM` stops it with exit 0 within 30 s, also with a child process that ignores
-  `SIGTERM`; no zombie; it starts again on the same data;
+- `SIGTERM` stops it with exit 0 within 30 s, also with a process in the container that
+  ignores `SIGTERM`; no zombie; it starts again on the same data. That the portal stops
+  its Foundry processes is the portal's own test (`test/main.test.ts`);
 - with a writable root it still writes only to `/data` and `/tmp`;
 - a missing `admin_password` stops it with exit 2, naming the setting and no value;
 - under rootless Podman with OpsTend's options, and a one-off container beside it the way
   OpsTend runs actions (`--userns=container:`, `--volumes-from`), which sees `/data`
-  writable as UID 1000.
+  writable as UID 1000; the adapter's `status` and `unload-all` there answer in OpsTend's
+  panel envelope.
 
-Not tried: the real portal in the image (it has no server and no build yet), and the image on a fleet.
+Not tried: a table loaded in the image (CI has no Foundry), and the image on a fleet.

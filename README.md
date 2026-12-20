@@ -15,13 +15,12 @@ free table. Nobody needs a Foundry password: the portal signs people into the wo
 themselves. No Foundry file, no game content and no license is in this repository or in
 any of its releases.
 
-**Status: in development, no release.** The portal's Foundry side (running tables,
-licensing them, keeping each world's users in step with the group) is on `main` and tried
-against Foundry 14.371 ([tried.md](docs/tried.md)); the web portal around it (sign-in,
-campaigns, the HTTP server) is being written ([plan](docs/superpowers/plans/2026-12-12-portal.md)).
-The delivery (image, OpsTend adapter, host installer, LXC and VM builds, releases) exists
-and is tried in CI with a stand-in portal (`scripts/stub-portal`). Nothing has run on a
-fleet yet.
+**Status: in development, no release.** The portal is on `main`: sign-in, campaigns,
+tables, the gated proxy and the admin page. Its Foundry side is tried against Foundry
+14.371 ([tried.md](docs/tried.md)); the trial of the whole portal on the real Foundry is
+still to come ([plan](docs/superpowers/plans/2026-12-12-portal.md)). The delivery (image,
+OpsTend adapter, host installer, LXC and VM builds, releases) is tried in CI with the
+built portal, without Foundry. Nothing has run on a fleet yet.
 
 [OpsTend adapter](integration/opstend/README.md) · [Host install](docs/install-host.md) ·
 [Container](docs/container.md) · [Design](docs/design-delivery.md) ·
@@ -43,6 +42,34 @@ fleet yet.
   Foundry's license agreement on the admin page; the portal never accepts it alone.
 - **An emergency admin.** `admin` with a password of its own, for when the Directory or
   the sign-in service is down.
+
+## Tables and the admin page
+
+`/admin` is for the emergency admin only. It shows, for each table, its license state,
+the loaded campaign and who is on it; the progress of the Foundry release, the dnd5e
+system and the licenses; when the group's members were last checked; and the tail of
+the logs. From there the admin can:
+
+- **accept Foundry's license agreement.** The page shows the release's own
+  `license.html`; the acceptance is recorded with who and when. No table's license is
+  signed before that;
+- **force a table to unload**, also with players on it;
+- **install a module** from its GitHub manifest URL;
+- **upload the Foundry release** as a zip (200–300 MB, at most 1 GiB), offered only after
+  the download from foundryvtt.com has failed.
+
+A table shows **Not ready yet** and loads nothing until the release, the dnd5e system and
+its license are ready.
+
+**Campaigns.** A deleted campaign goes to the trash and is removed after 30 days; the
+portal checks at start and daily. A campaign's owner who leaves the group is shown as
+"removed" and blocked in Foundry, but stays the owner: only the Directory check removes an
+owner. When the owner comes back, a game master or the admin can make them game master
+again, nothing more.
+
+**From OpsTend**, two actions talk to the running portal: **Show the tables** (only reads)
+and **Unload all tables** (recorded in the audit log with the actor `ctl`). Outside
+OpsTend: `node dist/ctl.js status|unload-all` beside the portal.
 
 ## What exists
 
@@ -92,7 +119,7 @@ application's settings and the Directory comes from OpsTend.
 | `foundry_version` | `14.371` | the Foundry build |
 | `admin_password` | – | the emergency admin `admin`, at least 16 characters (secret) |
 | `portal_key` | – | root of sessions and derived passwords, at least 16 characters (secret; OpsTend makes it) |
-| `public_url` | – | the address people open, `https://…`; needed for OpenID Connect |
+| `public_url` | – | the address people open, `https://…`; needed for OpenID Connect, and behind TLS (always under OpsTend) also without it: the cookies' `Secure` flag and the `X-Forwarded-Proto` sent to Foundry follow it only |
 | `group` | `tabletop` | the Directory group whose members may sign in |
 | `trusted_proxies` | – | CIDRs the reverse proxy connects from; only their forwarded headers are believed. Without it every client shares the proxy's address for the sign-in limit (under OpsTend: [integration/opstend/README.md](integration/opstend/README.md)) |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | – | from the identity service's `client-key-add` |
@@ -102,13 +129,15 @@ application's settings and the Directory comes from OpsTend.
 
 ## Tried and not tried
 
-Tried in CI on every pull request, with fake settings and the stand-in portal:
+Tried in CI on every pull request, with fake settings and the built portal (no Foundry,
+no Directory):
 
 - the image on amd64 and arm64: sealed as OpsTend's sandbox runs it (read-only, no
   capabilities, no network, throwaway secrets), `/healthz`, no secret in the log, stop
-  within 30 s with a child process that ignores `SIGTERM`, a restart on the same data,
-  writes only to `/data` and `/tmp`, exit 2 for an invalid setting; under rootless Podman
-  with OpsTend's options, and a one-off command beside it the way OpsTend runs actions;
+  within 30 s with a process that ignores `SIGTERM`, a restart on the same data, writes
+  only to `/data` and `/tmp`, exit 2 for an invalid setting; under rootless Podman with
+  OpsTend's options, and the adapter's actions (`status`, `unload-all`) in a one-off
+  container beside it, the way OpsTend runs them;
 - the adapter against OpsTend 1.66.1's adapter schema and the design's interfaces;
 - `bin/service` on amd64 and arm64 as root under systemd: install, again unchanged,
   health, status, backup and restore, an unhealthy upgrade that goes back, stop with no
@@ -116,8 +145,9 @@ Tried in CI on every pull request, with fake settings and the stand-in portal:
 - the LXC template built; the VM image built and **booted in CI's QEMU** with cloud-init
   settings until `/healthz` answers. The VM image has not been booted on Proxmox.
 
-Not tried: the real portal in any of these (it has no server and no build yet), a release, OpsTend
-finding and installing tabletop, and anything on the real fleet.
+Not tried: a table loaded in any of these (CI has no Foundry; the portal's own tests stop
+a fake Foundry that ignores `SIGTERM`), a release, OpsTend finding and installing
+tabletop, and anything on the real fleet.
 
 ## Security
 
