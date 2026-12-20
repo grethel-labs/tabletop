@@ -85,6 +85,7 @@ async function main() {
 
   const server = http.createServer(handler(game));
   attachSockets(game, server);
+  if (process.env.FAKE_FOUNDRY_LOG_HEADERS === "1") recordHeaders(server);
   try {
     await access(dirname(options.unixSocket), constants.W_OK | constants.X_OK).catch(() => {
       throw new Error(`Foundry Virtual Tabletop is unable to write to the socket path ${options.unixSocket}`);
@@ -110,6 +111,20 @@ async function main() {
     log("info", "Shutdown success. Goodbye!");
   });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, () => process.exit(0));
+}
+
+// Not Foundry: with FAKE_FOUNDRY_LOG_HEADERS=1 every request and upgrade logs the headers that
+// reached the table, so the portal's proxy tests can see what it forwards. Cookies are logged by
+// name only, never by value.
+function recordHeaders(server) {
+  const record = (kind) => (req) => {
+    const { cookie, ...headers } = req.headers;
+    const names = (cookie ?? "").split(";").map((p) => p.split("=")[0].trim()).filter(Boolean);
+    // The request target exactly as it arrived, JSON-quoted.
+    log("info", `fake-headers ${kind} ${req.method} ${JSON.stringify(req.url)} ${JSON.stringify({ ...headers, "cookie-names": names })}`);
+  };
+  server.on("request", record("http"));
+  server.on("upgrade", record("upgrade"));
 }
 
 await main();

@@ -188,3 +188,18 @@ test("error messages never contain secret values", () => {
 test("rejects a bad port", () => {
   assert.throws(() => loadConfig({ ...base, TABLETOP_PORT: "abc" }), /port/);
 });
+
+test("trusted_proxies takes IPv4 and IPv6 addresses and CIDR ranges", () => {
+  const c = loadConfig({ ...base, TABLETOP_TRUSTED_PROXIES: "10.0.0.0/8, 192.168.1.5, ::1, fd00::/8, 0.0.0.0/0, ::/0" });
+  assert.deepEqual(c.trustedProxies, ["10.0.0.0/8", "192.168.1.5", "::1", "fd00::/8", "0.0.0.0/0", "::/0"]);
+});
+
+test("a malformed trusted_proxies entry is a ConfigError naming trusted_proxies, without the value", () => {
+  for (const bad of ["gateway.lan", "10.0.0.0/33", "fd00::/129", "10.0.0.0/", "10.0.0/8", "10.0.0.0/08", "/8", "loopback", "fe80::1%eth0", "1.2.3.4/8/8"]) {
+    assert.throws(
+      () => loadConfig({ ...base, TABLETOP_TRUSTED_PROXIES: `127.0.0.1, ${bad}` }),
+      (e: unknown) => e instanceof ConfigError && /trusted_proxies/.test(e.message) && !e.message.includes(bad),
+      bad,
+    );
+  }
+});
