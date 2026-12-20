@@ -2,16 +2,17 @@
 // table licenses) and their states, the EULA, module installs and release uploads, and the log
 // lines the admin page shows. A failed step is a state on the admin page, never a stop (C1).
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Config } from "./config.ts";
 import { type FetchImpl, safeMessage } from "./foundry/download.ts";
-import { ensureLicense, eulaAccepted, eulaText, licenseState, recordEulaAcceptance } from "./foundry/license.ts";
+import { duplicateOf, ensureLicense, eulaAccepted, eulaText, type LicenseState, licenseState, recordEulaAcceptance } from "./foundry/license.ts";
 import { installDnd5e, installModule, PackageError } from "./foundry/packages.ts";
 import { ensureRelease, installReleaseZip, ReleaseError, releaseDir } from "./foundry/release.ts";
 import type { Layout } from "./layout.ts";
 import type { Membership } from "./membership.ts";
-import { AdminRefused, type AdminOps, type AdminStatus, type Step, TableRefused } from "./ports.ts";
+import { AdminRefused, type AdminOps, type AdminStatus, type Step, TableRefused, type TableSetup } from "./ports.ts";
+import type { TableView } from "./rules.ts";
 import type { TableManager } from "./tables.ts";
 
 // The portal's own log: every line goes to out (stdout by default) and the last `keep` lines,
@@ -34,6 +35,25 @@ export class PortalLog {
   last(n = 200): string[] {
     return this.#lines.slice(-n);
   }
+}
+
+// What `ctl status` prints in its data: the same states as the admin page.
+export function controlStatus(st: AdminStatus, views: TableView[], signIn: string[]): unknown {
+  return {
+    tables: views.map((v) => {
+      const setup = st.tables.find((t) => t.n === v.n);
+      return {
+        n: v.n,
+        campaign: v.campaignId ?? null,
+        state: v.campaignId !== undefined ? "running" : (v.blocked ?? "free"),
+        license: setup?.license ?? "none",
+        ...(setup?.warning !== undefined ? { warning: setup.warning } : {}),
+      };
+    }),
+    release: { version: st.version, ...st.release },
+    dnd5e: st.dnd5e,
+    signIn,
+  };
 }
 
 export interface AdminDeps {
@@ -109,11 +129,22 @@ export class Admin implements AdminOps {
 
   // Why table n cannot start now, for the person who loads; the table manager asks before a load.
   refusal(n: number): string | undefined {
+    const first = duplicateOf(this.deps.cfg.licenseKeys, n);
+    if (first !== undefined) return `This table's license key is the same as table ${first}'s; one key runs one table.`;
     if (this.#release.state !== "ok") return "Tables cannot start yet: the Foundry release is not installed. The admin can see why.";
     if (this.#dnd5e.state !== "ok") return "Tables cannot start yet: the dnd5e system is not installed. The admin can see why.";
     const table = this.deps.manager.table(n);
-    if (table && licenseState(table) !== "signed") return `Table ${n} has no signed license yet. The admin can see why.`;
+    const state = this.#state(n);
+    if (state === "key-changed") return `Table ${n} cannot start: its license key was changed in the settings. The admin can reset its license on the admin page.`;
+    if (table && state !== "signed") return `Table ${n} has no signed license yet. The admin can see why.`;
     return undefined;
+  }
+
+  // Table n's license state: duplicate-key from the settings alone (its license.json is not read).
+  #state(n: number): LicenseState {
+    if (duplicateOf(this.deps.cfg.licenseKeys, n) !== undefined) return "duplicate-key";
+    const table = this.deps.manager.table(n);
+    return table ? licenseState(table, this.deps.cfg.licenseKeys[n - 1]) : "none";
   }
 
   status(): AdminStatus {
@@ -125,9 +156,12 @@ export class Admin implements AdminOps {
       eula: this.#accepted(),
       tables: cfg.licenseKeys.map((_key, i) => {
         const n = i + 1;
+        const t: TableSetup = { n, license: this.#state(n), signing: this.#signing.has(n) };
         const error = this.#licenseErrors.get(n);
-        const license = licenseState(manager.table(n)!);
-        return error === undefined ? { n, license, signing: this.#signing.has(n) } : { n, license, signing: this.#signing.has(n), error };
+        if (error !== undefined) t.error = error;
+        const warning = manager.warning(n);
+        if (warning !== undefined) t.warning = warning;
+        return t;
       }),
       modules: this.#modules(),
       membership: membership?.last(),
@@ -149,6 +183,24 @@ export class Admin implements AdminOps {
     if (sha256(text) !== hash) throw new AdminRefused("The license text has changed since the page was shown. Read it again.");
     recordEulaAcceptance(this.deps.layout, by, text);
     this.#log(`eula: accepted by ${by}`);
+    void this.#then(() => this.#licenses());
+  }
+
+  // For a table whose key changed in the settings, while it is free and under its lock: its
+  // Config/license.json goes to <data>/trash/license-<n>-<time>.json (0600), then the license flow
+  // applies the configured key and signs it once the EULA is accepted.
+  async resetLicense(by: string, n: number): Promise<void> {
+    const { cfg, layout, manager } = this.deps;
+    const key = cfg.licenseKeys[n - 1];
+    if (key === undefined || !manager.table(n)) throw new AdminRefused(`There is no table ${n}.`);
+    await manager.withTable(n, async (table) => {
+      if (this.#state(n) !== "key-changed") throw new AdminRefused(`Table ${n}'s license is for the key in the settings; there is nothing to reset.`);
+      const file = resolve(table.dir, "Config/license.json");
+      chmodSync(file, 0o600);
+      renameSync(file, resolve(layout.trash, `license-${n}-${new Date().toISOString()}.json`));
+    });
+    manager.audit(by, "license-reset", n);
+    this.#log(`table ${n}: license reset by ${by}; the key in the settings is applied next`);
     void this.#then(() => this.#licenses());
   }
 
@@ -243,9 +295,11 @@ export class Admin implements AdminOps {
       const n = i + 1;
       if (this.#closed) return;
       const table = manager.table(n);
-      const state = table ? licenseState(table) : "none";
-      // A table that holds its key waits for the EULA: no start and stop at every portal start.
-      if (!table || n > manager.maxTables() || state === "signed" || (state === "needs-eula" && !eulaAccepted(layout, text))) {
+      const state = this.#state(n);
+      // A table that holds its key waits for the EULA: no start and stop at every portal start. One
+      // that holds another key waits for the admin's reset; one whose key repeats an earlier
+      // table's is never touched.
+      if (!table || n > manager.maxTables() || state === "signed" || state === "key-changed" || state === "duplicate-key" || (state === "needs-eula" && !eulaAccepted(layout, text))) {
         this.#licenseErrors.delete(n);
         continue;
       }

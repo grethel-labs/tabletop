@@ -1,7 +1,8 @@
 // One-click Join: the portal joins the running world as the member (docs/foundry-contract.md
-// "Join (server-side)") and hands Foundry's session to the browser under the table's prefix.
+// "Join (server-side)") and hands Foundry's session to the browser under the table's prefix. The
+// table manager keeps the session as this person's: the proxy forwards it for nobody else.
 import type { FastifyInstance } from "fastify";
-import { JoinRefused, serverJoin } from "../../foundry/live.ts";
+import { JoinRefused } from "../../foundry/live.ts";
 import { canPlay, canSee } from "../../rules.ts";
 import { message } from "../html.ts";
 import { personOf, viewer, type Web } from "../context.ts";
@@ -27,7 +28,7 @@ export function joinRoutes(app: FastifyInstance, web: Web): void {
 
     let session: string;
     try {
-      session = await serverJoin(table, p.uid, c.id, web.cfg.portalKey);
+      session = await web.tables.join(p, c.id, t.n);
     } catch (e) {
       if (!(e instanceof JoinRefused)) return web.failed(reply, s, "join", e);
       web.log(`table ${t.n}: ${e.message}`);

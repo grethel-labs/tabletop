@@ -5,15 +5,17 @@ import { totalmem } from "node:os";
 import { resolve } from "node:path";
 import type { Campaign, CampaignStore } from "./campaigns.ts";
 import type { Config } from "./config.ts";
-import { JoinRefused, syncLive } from "./foundry/live.ts";
+import { JoinRefused, resetPassword, serverJoin, syncLive } from "./foundry/live.ts";
 import type { Release } from "./foundry/release.ts";
 import { Table, cleanStale, type TableOptions } from "./foundry/table.ts";
 import { syncStopped, type DesiredUser } from "./foundry/users.ts";
 import type { Layout } from "./layout.ts";
 import { type TableOps, TableRefused } from "./ports.ts";
-import { canLoad, canSee, canUnload, foundryRole, type LoadDecision, type Person, type TableView } from "./rules.ts";
+import { canLoad, canPlay, canSee, canUnload, foundryRole, type LoadDecision, type Person, type TableView } from "./rules.ts";
 
 const MIB = 2 ** 20;
+// Foundry sessions kept per person and table: a few devices each; older ones are forgotten.
+const SESSIONS_PER_PLAYER = 8;
 // About 1 GiB per table plus the portal (spec: OpsTend adapter, resources).
 const PORTAL_MB = 512;
 const TABLE_MB = 1024;
@@ -61,6 +63,12 @@ export class TableManager implements TableOps {
   // Tables a process the portal did not start still answers on; never started by this portal.
   readonly #busy = new Set<number>();
   readonly #queues = new Map<number, Promise<void>>();
+  // Per table: the Foundry sessions join handed out, to whom (session id to uid), oldest first.
+  // They live only as long as the table's process.
+  readonly #players = new Map<number, Map<string, string>>();
+  // Per table: why its running world's users may not match the campaign (a failed live update).
+  readonly #warnings = new Map<number, string>();
+  readonly #watchers: (() => void)[] = [];
   // Starts read shared/ (their package copy); installs change it.
   readonly #shared = new ReadWriteLock();
   readonly #max: number;
@@ -148,6 +156,9 @@ export class TableManager implements TableOps {
       const decision = canLoad(p, c, { n, campaignId: current, users }, elsewhere);
       if (!decision.ok) throw new TableRefused(REFUSALS[decision.reason]);
       this.#holds.set(n, { campaignId, phase: "loading" });
+      this.#players.delete(n);
+      this.#warnings.delete(n);
+      this.#changed();
       let stopped = false;
       try {
         await table.stop();
@@ -156,6 +167,7 @@ export class TableManager implements TableOps {
         await this.#shared.read(() => table.start(campaignId));
       } catch (e) {
         this.#holds.delete(n);
+        this.#changed();
         // The old world's players were dropped: that is on record even though the load failed.
         if (stopped) this.#audit(p.uid, "load-failed", n, campaignId, current === undefined ? {} : { replaced: current });
         if (e instanceof Error && /a process answers on its socket/.test(e.message)) {
@@ -165,6 +177,7 @@ export class TableManager implements TableOps {
         throw e;
       }
       this.#holds.set(n, { campaignId, phase: "running" });
+      this.#changed();
       this.#audit(p.uid, "load", n, campaignId, current === undefined ? {} : { replaced: current });
     });
   }
@@ -182,6 +195,9 @@ export class TableManager implements TableOps {
       }
       // Not running while it stops: the exit that follows is no crash.
       this.#holds.set(n, { campaignId: current, phase: "stopping" });
+      this.#players.delete(n);
+      this.#warnings.delete(n);
+      this.#changed();
       try {
         await table.stop();
       } finally {
@@ -207,24 +223,78 @@ export class TableManager implements TableOps {
     if (failed.length > 0) throw new Error(`table${failed.length > 1 ? "s" : ""} ${failed.join(", ")} did not stop`);
   }
 
-  // A running world follows its campaign's members at once; a stopped one at its next load.
+  // A running world follows its campaign's members at once; a stopped one at its next load. Whether
+  // or not Foundry took the change, the proxy then drops the connections of whoever may no longer
+  // play; a change Foundry did not take stays as the table's warning until one succeeds.
   async memberChanged(campaignId: string, actor: string): Promise<void> {
     const n = [...this.#holds].find(([, h]) => h.campaignId === campaignId)?.[0];
     if (n === undefined) return;
-    await this.#locked(n, async () => {
-      if (this.loaded(n) !== campaignId) return;
+    try {
+      await this.#locked(n, async () => {
+        if (this.loaded(n) !== campaignId) return;
+        const c = this.campaigns.get(campaignId);
+        if (!c) return;
+        try {
+          await syncLive(this.#tables.get(n)!, campaignId, this.cfg.portalKey, this.#desired(c));
+        } catch (e) {
+          this.#warnings.set(n, `the portal could not update the users of the running world: ${reason(e, this.cfg.portalKey)}`);
+          // The world's portal user has the hash of an earlier portal key: the next load syncs it.
+          if (!(e instanceof JoinRefused)) throw e;
+          this.#log(`table ${n}: ${campaignId}: members not updated in the running world: ${e.name}; they follow at the next load`);
+          return;
+        }
+        this.#warnings.delete(n);
+        this.#audit(actor, "member-sync", n, campaignId);
+      });
+    } finally {
+      this.#changed();
+    }
+  }
+
+  // Joins under table n's lock, so no load or member change runs in between; the session is kept
+  // as p's for this table (the proxy forwards it only for p). A member Foundry refuses (their
+  // password was changed in Foundry) gets the derived password back once, and the join is tried
+  // again; a second refusal is the JoinRefused the caller gets.
+  join(p: Person, campaignId: string, n: number): Promise<string> {
+    return this.#locked(n, async () => {
+      const table = this.#tables.get(n);
       const c = this.campaigns.get(campaignId);
-      if (!c) return;
+      if (!table || !c || this.loaded(n) !== campaignId) throw new TableRefused("This campaign is not loaded at a table. Load it first.");
+      if (!canPlay(p, { n, campaignId, users: 0 }, c)) throw new TableRefused("Only members of this campaign join it.");
+      let session: string;
       try {
-        await syncLive(this.#tables.get(n)!, campaignId, this.cfg.portalKey, this.#desired(c));
+        session = await serverJoin(table, p.uid, campaignId, this.cfg.portalKey);
       } catch (e) {
-        // The world's portal user has the hash of an earlier portal key: the next load syncs it.
-        if (!(e instanceof JoinRefused)) throw e;
-        this.#log(`table ${n}: ${campaignId}: members not updated in the running world: ${e.name}; they follow at the next load`);
-        return;
+        if (!(e instanceof JoinRefused) || p.admin) throw e;
+        this.#log(`table ${n}: ${campaignId}: the join of ${p.uid} was refused; their password in the world is set back to the portal's`);
+        try {
+          await resetPassword(table, campaignId, this.cfg.portalKey, p.uid);
+        } catch (r) {
+          this.#log(`table ${n}: ${campaignId}: the password of ${p.uid} could not be set back: ${r instanceof Error ? r.name : "error"}`);
+          throw e;
+        }
+        session = await serverJoin(table, p.uid, campaignId, this.cfg.portalKey);
       }
-      this.#audit(actor, "member-sync", n, campaignId);
+      const sessions = this.#players.get(n) ?? new Map<string, string>();
+      this.#players.set(n, sessions);
+      const own = [...sessions].filter(([, uid]) => uid === p.uid).map(([id]) => id);
+      for (const old of own.slice(0, Math.max(0, own.length - SESSIONS_PER_PLAYER + 1))) sessions.delete(old);
+      sessions.set(session, p.uid);
+      return session;
     });
+  }
+
+  playerOf(n: number, session: string): string | undefined {
+    return this.#players.get(n)?.get(session);
+  }
+
+  watch(fn: () => void): void {
+    this.#watchers.push(fn);
+  }
+
+  // Why table n's running world may not follow its campaign's members; undefined when it does.
+  warning(n: number): string | undefined {
+    return this.#warnings.get(n);
   }
 
   // Runs remove (the campaign's delete) unless a table holds the campaign, with every table's lock
@@ -281,9 +351,16 @@ export class TableManager implements TableOps {
     const table = this.#tables.get(n)!;
     if (hold?.phase !== "running" || table.pid !== undefined) return;
     this.#holds.delete(n);
+    this.#players.delete(n);
+    this.#warnings.delete(n);
+    this.#changed();
     const exit = table.lastExit ?? { code: null, signal: null };
     this.#log(`table ${n}: Foundry exited without a stop while ${hold.campaignId} ran (code ${exit.code}, signal ${exit.signal}); the table is free`);
     this.#audit("foundry", "crashed", n, hold.campaignId, { code: exit.code, signal: exit.signal });
+  }
+
+  #changed(): void {
+    for (const fn of this.#watchers) fn();
   }
 
   async #users(n: number): Promise<number> {
@@ -295,13 +372,18 @@ export class TableManager implements TableOps {
     return Object.entries(c.members).map(([uid, role]) => ({ uid, name: this.#names(uid) ?? uid, role: foundryRole(role) }));
   }
 
+  // An audit line for something done to table n outside a load or unload (a license reset).
+  audit(actor: string, action: string, n: number): void {
+    this.#audit(actor, action, n, undefined);
+  }
+
   // Who, what, which table and campaign, when. Never a password, cookie or key.
-  #audit(actor: string, action: string, n: number, campaignId: string, extra: { replaced?: string; code?: number | null; signal?: string | null } = {}): void {
+  #audit(actor: string, action: string, n: number, campaignId: string | undefined, extra: { replaced?: string; code?: number | null; signal?: string | null } = {}): void {
     const line = { at: new Date(this.#clock()).toISOString(), actor, action, table: n, campaign: campaignId, ...extra };
     try {
       appendFileSync(resolve(this.layout.portal, "audit.log"), `${JSON.stringify(line)}\n`, { mode: 0o600 });
     } catch (e) {
-      this.#log(`audit: a line could not be written: ${e instanceof Error ? e.name : "error"}: ${actor} ${action} table ${n} ${campaignId}`);
+      this.#log(`audit: a line could not be written: ${e instanceof Error ? e.name : "error"}: ${actor} ${action} table ${n} ${campaignId ?? ""}`.trimEnd());
     }
   }
 
@@ -365,6 +447,13 @@ class ReadWriteLock {
       go();
     }
   }
+}
+
+// An error's message for the admin page: never the portal key (live.ts already removes the passwords
+// it sent).
+function reason(e: unknown, portalKey: string): string {
+  const text = e instanceof Error ? e.message : String(e);
+  return text.split(portalKey).join("[portal key]");
 }
 
 function busyMessage(n: number): string {

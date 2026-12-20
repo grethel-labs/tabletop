@@ -660,6 +660,33 @@ test("written users join with their password; wrong and blocked ones are refused
   }
 });
 
+// The proxy forwards Foundry's session cookie only if it is the one the join gave that person
+// (src/proxy.ts), so Foundry must not hand out another one while they play.
+test("the session the join gives is kept: the game page and the game socket set no other", { timeout: 120_000 }, async () => {
+  const world = createWorld("contract-session");
+  const alice = { id: userId("alice"), name: "alice", role: 4, password: "pw-a" } as const;
+  await writeUsers(world, [alice]);
+  linkWorld("contract-session");
+  const table = await startTable({ world: "contract-session" });
+  try {
+    const a = await join(table.socket, alice.id, alice.password);
+    assert.ok(a.ok, "alice could not join");
+    const first = await game(table.socket, a.cookie);
+    assert.equal(first.status, 200);
+    const newSession = (r: Answer) => ([] as string[]).concat(r.headers["set-cookie"] ?? []).filter((c) => c.startsWith("session="));
+    assert.deepEqual(newSession(first), [], "the game page set a new session cookie");
+    const socket = await connectAs(table.socket, a.cookie!);
+    await until("alice counted", async () => (await users(table.socket)) === 1);
+    const again = await game(table.socket, a.cookie);
+    assert.equal(again.status, 200, "the join's session no longer opens the game");
+    assert.deepEqual(newSession(again), [], "the game page set a new session cookie after the socket");
+    socket.close();
+  } finally {
+    await table.stop();
+    unlinkWorld("contract-session");
+  }
+});
+
 test("ten failed joins lock the user out on that device with 429", { timeout: 120_000 }, async () => {
   const world = createWorld("contract-limit");
   const erin = { id: userId("erin"), name: "erin", role: 1, password: "pw-e" } as const;

@@ -24,6 +24,31 @@ test("splits license keys and trims them", () => {
   assert.deepEqual(c.licenseKeys, ["AAAA-1", "BBBB-2"]);
 });
 
+test("a license key listed twice, also with other dashes, spaces or case, is not a ConfigError: every key is kept as listed (design I2)", () => {
+  for (const keys of ["AAAA-BBBB-CCCC, aaaabbbbcccc", "AAAABBBBCCCC,AAAA BBBB CCCC", "ABC,DEF,ABC"]) {
+    assert.deepEqual(loadConfig({ ...base, TABLETOP_LICENSE_KEYS: keys }).licenseKeys, keys.split(",").map((k) => k.trim()), keys);
+  }
+});
+
+test("a malformed public_url or foundry_version is a ConfigError naming the setting, without the value", () => {
+  for (const bad of ["tabletop.example", "ftp://t.example", "https://user:pw@t.example", "https://t.example/portal", "https://t.example/?x=1", "https://t.example/#top", "not a url"]) {
+    assert.throws(
+      () => loadConfig({ ...base, TABLETOP_PUBLIC_URL: bad }),
+      (e: unknown) => e instanceof ConfigError && /public_url/.test(e.message) && !e.message.includes(bad),
+      bad,
+    );
+  }
+  for (const bad of ["14", "v14.371", "14.371.1", "latest", "14.37a", "14..371"]) {
+    assert.throws(
+      () => loadConfig({ ...base, TABLETOP_FOUNDRY_VERSION: bad }),
+      (e: unknown) => e instanceof ConfigError && /foundry_version/.test(e.message) && !e.message.includes(bad),
+      bad,
+    );
+  }
+  for (const good of ["https://t.example", "https://t.example/", "http://10.0.0.5:8080"]) assert.equal(loadConfig({ ...base, TABLETOP_PUBLIC_URL: good }).publicUrl, good);
+  assert.equal(loadConfig({ ...base, TABLETOP_FOUNDRY_VERSION: "15.400" }).foundryVersion, "15.400");
+});
+
 test("defaults", () => {
   const c = loadConfig(base);
   assert.equal(c.foundryVersion, "14.371");

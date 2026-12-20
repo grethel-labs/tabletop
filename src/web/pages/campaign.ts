@@ -150,6 +150,21 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
     }
     const title = cleanTitle(web.field(req, "title"));
     if (!title) return web.send(reply, 400, message("Title needed", `A title has 1 to ${MAX_TITLE} characters.`, viewer(s)));
+    // Only someone in the group now owns a new campaign: the Directory is asked, not the last refresh.
+    if (web.cfg.ldap) {
+      let member: boolean;
+      try {
+        member = await web.auth.ldapIsMember(web.cfg.ldap, web.cfg.group, s.uid);
+      } catch (e) {
+        if (!(e instanceof LdapUnavailable)) throw e;
+        web.log(`campaign: create by ${s.uid}: the directory cannot be reached: ${e.message}`);
+        return web.send(reply, 503, message("Not created", `${DIRECTORY_DOWN} The campaign was not created.`, viewer(s)));
+      }
+      if (!member) {
+        web.log(`campaign: create by ${s.uid} refused: not in the group`);
+        return web.send(reply, 403, message("Refused", "You are no longer a member of the group.", viewer(s)));
+      }
+    }
     const c = web.campaigns.create(title, s.uid);
     web.log(`campaign ${c.id}: created by ${s.uid}`);
     return reply.redirect(`/campaigns/${c.id}`, 303);

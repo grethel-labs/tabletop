@@ -17,6 +17,7 @@ import type { AdminOps, AuthOps, TableOps } from "../src/ports.ts";
 import type { Person, TableView } from "../src/rules.ts";
 import { type Brand, BRAND_DIR, readBrand } from "../src/brand.ts";
 import { buildServer } from "../src/web/server.ts";
+import { Cookies } from "../src/web/session.ts";
 
 const FORM = "application/x-www-form-urlencoded";
 const ADMIN_PASSWORD = "admin-password-for-tests";
@@ -39,6 +40,9 @@ const adminOps: AdminOps = {
   acceptEula: () => undefined,
   installModule: async () => {
     throw new Error("installModule is not stubbed");
+  },
+  resetLicense: async () => {
+    throw new Error("resetLicense is not stubbed");
   },
   uploadRelease: async () => {
     throw new Error("uploadRelease is not stubbed");
@@ -104,6 +108,11 @@ function setup(o: Setup = {}) {
       remove();
       return true;
     },
+    join: async () => {
+      throw new Error("join is not stubbed");
+    },
+    playerOf: () => undefined,
+    watch: () => undefined,
   };
   const auth: AuthOps = {
     ldapSignIn: async (_cfg, _group, uid, password) => {
@@ -111,6 +120,7 @@ function setup(o: Setup = {}) {
       return GROUP.find((p) => p.uid === uid && password === `pw-${uid}`) ?? null;
     },
     ldapMembers: async () => [...GROUP, person("admin", "Directory admin")],
+    ldapIsMember: async (_cfg, _group, uid) => GROUP.some((p) => p.uid === uid),
     oidcStart: unstubbed("oidcStart"),
     oidcFinish: unstubbed("oidcFinish"),
     admitOidc: unstubbed("admitOidc"),
@@ -934,6 +944,59 @@ test("the emergency admin cannot create a campaign", async () => {
   assert.deepEqual(campaigns.list(), []);
 });
 
+test("a new campaign needs the person in the group now: the directory is asked; down gives 503, outside 403", async () => {
+  const asked: string[] = [];
+  let answer: boolean | "down" = false;
+  const { app, campaigns } = setup({
+    auth: {
+      ldapIsMember: async (_cfg, _group, uid) => {
+        asked.push(uid);
+        if (answer === "down") throw new LdapUnavailable("the directory failed: ConnectionError");
+        return answer;
+      },
+    },
+  });
+  const alice = await signIn(app, "alice");
+  const out = await post(app, alice, "/campaigns", { title: "Not hers" });
+  assert.equal(out.statusCode, 403);
+  assert.match(out.body, /no longer a member of the group/);
+  answer = "down";
+  const down = await post(app, alice, "/campaigns", { title: "Not now" });
+  assert.equal(down.statusCode, 503);
+  assert.match(down.body, /The directory cannot be reached; try again later\./);
+  assert.deepEqual(campaigns.list(), []);
+  answer = true;
+  assert.equal((await post(app, alice, "/campaigns", { title: "Hers" })).statusCode, 303);
+  assert.deepEqual(asked, ["alice", "alice", "alice"]);
+  assert.equal(campaigns.list().length, 1);
+});
+
+test("without a Directory a new campaign asks no directory", async () => {
+  const { app, campaigns } = setup({ cfg: { ldap: undefined, ldapSource: undefined, signIn: [] }, auth: { ldapIsMember: unstubbed("ldapIsMember") } });
+  // A person's session as an OIDC sign-in would issue it.
+  const cookies = new Cookies(PORTAL_KEY, false, () => START, ADMIN_PASSWORD);
+  const cookie = cookies.issueSession(person("alice", "Alice A")).split(";")[0]!;
+  const res = await post(app, { cookie, csrf: cookies.session(cookie)!.csrf }, "/campaigns", { title: "Hers" });
+  assert.equal(res.statusCode, 303, res.body);
+  assert.equal(campaigns.list().length, 1);
+});
+
+test("sign-in and sign-out clear Foundry's session on every table's path", async () => {
+  const { app } = setup({ cfg: { licenseKeys: ["KEY1", "KEY2"] } });
+  const res = await postSignIn(app, "/signin/ldap", { uid: "alice", password: "pw-alice" });
+  const cleared = (r: LightMyRequestResponse) => setCookies(r).filter((l) => l.startsWith("session="));
+  assert.deepEqual(cleared(res), [
+    "session=; Path=/play/1/; Max-Age=0; HttpOnly; SameSite=Strict",
+    "session=; Path=/play/2/; Max-Age=0; HttpOnly; SameSite=Strict",
+  ]);
+  const alice = await agentFrom(app, res);
+  const out = await post(app, alice, "/signout");
+  assert.equal(out.statusCode, 303);
+  assert.deepEqual(cleared(out), cleared(res));
+  const stale = await app.inject({ method: "POST", url: "/signout", headers: { "content-type": FORM }, payload: "" });
+  assert.deepEqual(cleared(stale), cleared(res));
+});
+
 test("a player cannot change a campaign", async () => {
   const { app, campaigns } = setup();
   const alice = await signIn(app, "alice");
@@ -1137,4 +1200,36 @@ test("the home page shows tables that are loading or stopping and offers neither
   assert.match(body, /<td>Table 3<\/td><td><span class="muted">Unloading<\/span><\/td>/);
   const options = [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]);
   assert.deepEqual(options, ["1"]);
+});
+
+// --- minor fixes
+
+test("the admin, who never plays, sees no Join button; a member does", async () => {
+  const { app, views } = setup();
+  const alice = await signIn(app, "alice");
+  const id = await newCampaign(app, alice, "Lost Mine");
+  views[0]!.campaignId = id;
+  assert.match((await get(app, alice, "/")).body, new RegExp(`action="/campaigns/${id}/join"`));
+  const admin = await signInAdmin(app);
+  const body = (await get(app, admin, "/")).body;
+  assert.match(body, /Lost Mine/);
+  assert.doesNotMatch(body, /\/join"/);
+});
+
+test("a new admin password ends the admin's sessions; people's sessions stay", async () => {
+  const one = setup();
+  const alice = await signIn(one.app, "alice");
+  const admin = await signInAdmin(one.app);
+  assert.equal((await get(one.app, admin, "/admin")).statusCode, 200);
+  const two = setup({ cfg: { adminPassword: "another-admin-password-0123" } });
+  assert.equal((await get(two.app, admin, "/admin")).headers.location, "/signin");
+  assert.equal((await get(two.app, admin, "/")).headers.location, "/signin");
+  assert.equal((await get(two.app, alice, "/")).statusCode, 200);
+});
+
+test("home shows the table notice the proxy sends a refused browser to; unknown notices show nothing", async () => {
+  const { app } = setup();
+  const alice = await signIn(app, "alice");
+  assert.match((await get(app, alice, "/?notice=table")).body, /<p class="notice">The table was unloaded or you are not let in; join again from here\.<\/p>/);
+  assert.doesNotMatch((await get(app, alice, "/?notice=%3Cb%3E")).body, /class="notice"/);
 });

@@ -53,6 +53,8 @@ async function main() {
   if (process.env.FAKE_FOUNDRY_PID_DIR) writeFileSync(resolve(process.env.FAKE_FOUNDRY_PID_DIR, String(process.pid)), "");
   log("info", `Running on Node.js - Version ${process.versions.node}`);
   log("info", `Foundry Virtual Tabletop - Version ${release.generation} Build ${release.build} (fake)`);
+  // Not Foundry: the names (never the values) of the environment it got, for the portal's tests.
+  log("info", `fake-env ${Object.keys(process.env).sort().join(",")}`);
 
   if (typeof args.dataPath !== "string") return fatal("The fake Foundry needs --dataPath=<dir>.");
   const user = resolve(args.dataPath);

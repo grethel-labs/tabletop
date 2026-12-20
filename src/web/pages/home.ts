@@ -1,9 +1,10 @@
 // Home: my campaigns (role, where it runs, Join or Load), the tables, a new campaign; and unload.
+// The admin never plays (plan 2): no Join for them.
 import type { FastifyInstance } from "fastify";
 import type { Campaign } from "../../campaigns.ts";
 import { canSee, canUnload, type Person, type TableView } from "../../rules.ts";
 import { csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
-import { BLOCKED, personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
+import { BLOCKED, noticeOf, personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
 
 function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Html {
   const role = Object.hasOwn(c.members, p.uid) ? ROLE_NAMES[c.members[p.uid]!] : undefined;
@@ -11,7 +12,9 @@ function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Htm
   const where = at ? html`Table ${at.n}, ${at.users} playing` : html`<span class="muted">Not loaded</span>`;
   const usable = views.filter((t) => t.campaignId !== undefined || t.blocked === undefined);
   const action = at
-    ? html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button>Join</button></form>`
+    ? p.admin
+      ? ""
+      : html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button>Join</button></form>`
     : usable.length > 0
       ? html`<form method="post" action="/campaigns/${c.id}/load" class="inline">${csrfField(v)}
 <select name="table" aria-label="Table">${usable.map((t) => html`<option value="${t.n}">Table ${t.n}${t.campaignId ? " (in use)" : ""}</option>`)}</select>
@@ -44,7 +47,9 @@ export function homeRoutes(app: FastifyInstance, web: Web): void {
     const all = web.campaigns.list();
     const byId = new Map(all.map((c) => [c.id, c]));
     const mine = all.filter((c) => canSee(p, c));
-    const body = html`<h1>Campaigns</h1>
+    const notice = noticeOf(req.query);
+    const body = html`${notice ? html`<p class="notice">${notice}</p>
+` : ""}<h1>Campaigns</h1>
 ${mine.length > 0
   ? html`<table><thead><tr><th>Title</th><th>Role</th><th>Where</th><th></th></tr></thead>
 <tbody>${mine.map((c) => campaignRow(p, v, c, views))}</tbody></table>`

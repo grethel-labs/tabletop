@@ -74,7 +74,9 @@ function hasPassword(doc: UserDoc, password: string): boolean | undefined {
 
 const randomPassword = (): string => randomBytes(32).toString("hex");
 
-// The changes that make the world's users match the desired ones. Desired users are created or
+// The changes that make the world's users match the desired ones. stored: the documents carry their
+// hashes (a stopped world's database); then a desired user without one gets the derived password
+// (live, Foundry sends no hashes, and nothing can be told). Desired users are created or
 // updated with their derived passwords; a user the portal created that is removed (role 0) or no
 // longer desired gets role 0 and a random password. No document is deleted, and documents the
 // portal did not create are left alone. Each user gets a unique name: the display name, or
@@ -82,7 +84,7 @@ const randomPassword = (): string => randomBytes(32).toString("hex");
 // The changes come in the order a running world takes them: blocks first, so a refused change
 // never leaves a removed member in; then updates, renames ordered so each name is freed before it
 // is taken; then creates.
-export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: string, portalKey: string): UserChange[] {
+export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: string, portalKey: string, stored = false): UserChange[] {
   const wanted = new Map<string, DesiredUser>();
   for (const d of desired) if (d.uid !== ADMIN_UID && d.uid !== PORTAL_UID) wanted.set(d.uid, d);
   for (const d of ALWAYS) wanted.set(d.uid, d);
@@ -121,8 +123,10 @@ export function planUsers(existing: UserDoc[], desired: DesiredUser[], worldId: 
     const change: UserChange = { _id, uid: d.uid, create: false };
     if (doc.name !== name) change.name = name;
     if (doc.role !== d.role) change.role = d.role;
-    // A blocked user's password is random; one whose hash is not of the derived password gets it.
-    if (doc.role === 0 || hasPassword(doc, password) === false) change.password = password;
+    // A blocked user's password is random; one whose hash is not of the derived password gets it,
+    // and so does a stored one without a hash (a password someone cleared).
+    const has = hasPassword(doc, password);
+    if (doc.role === 0 || has === false || (stored && has === undefined)) change.password = password;
     if (doc.flags?.tabletop?.uid !== d.uid) change.flags = { tabletop: { uid: d.uid } };
     if (["name", "role", "password", "flags"].some((k) => k in change)) updates.push(change);
   }
@@ -188,7 +192,7 @@ export async function syncStopped(worldDir: string, worldId: string, portalKey: 
     const docs = new Map(existing.map((d) => [d._id, d]));
     const now = Date.now();
     const batch = db.batch();
-    for (const change of planUsers(existing, desired, worldId, portalKey)) {
+    for (const change of planUsers(existing, desired, worldId, portalKey, true)) {
       const { _id, uid, create, password, ...fields } = change;
       const old = docs.get(_id) ?? newDoc(manifest, now);
       const doc: UserDoc = { ...old, _id, ...fields, flags: { ...old.flags, ...fields.flags } };

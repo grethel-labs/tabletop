@@ -74,6 +74,18 @@ export function isAddressOrCidr(entry: string): boolean {
   }
 }
 
+// The portal's own address: http or https, a host, nothing but "/" after it, no user name.
+function isPortalUrl(raw: string): boolean {
+  if (!URL.canParse(raw) || /[?#]/.test(raw)) return false;
+  const u = new URL(raw);
+  return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "" && u.username === "" && u.password === "" && u.pathname === "/";
+}
+
+// A license key as Foundry compares it: without spaces and dashes, upper case.
+export function normalizeKey(key: string): string {
+  return key.replace(/[\s-]/g, "").toUpperCase();
+}
+
 // Messages name the setting, never its value: ldap_* and the others lower-case without the
 // TABLETOP_ prefix, OPSTEND_DIRECTORY_* by their full variable name.
 export function loadConfig(
@@ -178,7 +190,17 @@ export function loadConfig(
   }
 
   const o = group("oidc", ["issuer", "client_id", "client_secret"]);
-  if (o && get("public_url") === undefined) problems.push("public_url is required when OIDC is set");
+  const publicUrl = get("public_url");
+  if (o && publicUrl === undefined) problems.push("public_url is required when OIDC is set");
+  if (publicUrl !== undefined && !isPortalUrl(publicUrl)) {
+    problems.push("public_url must be the portal's http or https address, without a path, query or user name");
+  }
+  const foundryVersion = get("foundry_version") ?? "14.371";
+  if (!/^\d+\.\d+$/.test(foundryVersion)) problems.push("foundry_version must be a generation and a build, both whole numbers, joined by a dot");
+
+  // A key listed twice is not a ConfigError (design I2: a key never exits 2); the later table
+  // stays off (license state duplicate-key).
+  const licenseKeys = list("license_keys");
 
   const trustedProxies = list("trusted_proxies");
   if (!trustedProxies.every(isAddressOrCidr)) problems.push("trusted_proxies must list IP addresses or CIDR ranges, separated by commas");
@@ -193,12 +215,12 @@ export function loadConfig(
     dataDir,
     cacheDir: get("cache_dir") ?? `${dataDir}/cache`,
     port,
-    foundryVersion: get("foundry_version") ?? "14.371",
+    foundryVersion,
     foundryUsername: get("foundry_username"),
     foundryPassword: get("foundry_password"),
-    licenseKeys: list("license_keys"),
+    licenseKeys,
     group: get("group") ?? "tabletop",
-    publicUrl: get("public_url") ?? `http://localhost:${port}`,
+    publicUrl: publicUrl ?? `http://localhost:${port}`,
     ldap,
     ldapSource,
     signIn: [...(ldap ? (["ldap"] as const) : []), ...(o ? (["oidc"] as const) : [])],

@@ -3,14 +3,16 @@
 // (<data>/portal/ctl.sock) answers dist/ctl.js. SIGTERM or SIGINT stops the server and every
 // table, then exits 0.
 // Exit codes: 2 for an invalid configuration (the message names the setting, never its value),
-// 1 for any other failure to start or to stop.
-import { Admin, PortalLog } from "./admin.ts";
+// 1 for any other failure to start or to stop. Every exit waits for stdout and stderr to drain.
+import { Admin, controlStatus, PortalLog } from "./admin.ts";
 import { ldapMembers } from "./auth/ldap.ts";
 import { oidcWarnings } from "./auth/oidc.ts";
 import { BRAND_DIR, readBrand } from "./brand.ts";
 import { CampaignStore } from "./campaigns.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
+import { exitWhenDrained } from "./exit.ts";
 import { clearStale, type Command, ControlError, controlPath, serveControl } from "./control.ts";
+import { repeatedKeysLine } from "./foundry/license.ts";
 import { releaseDir } from "./foundry/release.ts";
 import { ensureLayout } from "./layout.ts";
 import { Membership } from "./membership.ts";
@@ -38,17 +40,21 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<Running> {
   await clearStale(ctlSocket);
   const brand = readBrand(BRAND_DIR, log);
   if (cfg.oidc) for (const warning of oidcWarnings(cfg)) log(`oidc: ${warning}`);
+  const repeated = repeatedKeysLine(cfg.licenseKeys);
+  if (repeated !== undefined) log(repeated);
 
   const campaigns = new CampaignStore(layout, { coreVersion: cfg.foundryVersion, systemVersion: cfg.dnd5e.tag.replace(/^release-/, "") });
   const people = new People(layout);
   // Filled in below; until then no table starts.
   let admin: Admin | undefined;
+  let membership: Membership | undefined;
   const manager = new TableManager(cfg, layout, { dir: releaseDir(layout, cfg.foundryVersion), build: cfg.foundryVersion }, campaigns, {
+    // The name the person signed in with, else the Directory's from the last refresh.
     names: (uid) => {
       try {
-        return people.name(uid);
+        return people.name(uid) ?? membership?.name(uid);
       } catch {
-        return undefined;
+        return membership?.name(uid);
       }
     },
     log,
@@ -56,11 +62,11 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<Running> {
   });
   // Sockets, links and locks a crash left; tables a leftover process holds stay unused.
   await manager.prepare();
-  const membership = new Membership(cfg, ldapMembers, manager, { log });
+  membership = new Membership(cfg, ldapMembers, manager, { log });
   admin = new Admin({ cfg, layout, manager, membership, log: portalLog });
   admin.removeStaleUploads();
 
-  const app = buildServer({ cfg, layout, campaigns, tables: manager, auth: directoryAuth, people, admin, brand, clock: Date.now, log });
+  const app = buildServer({ cfg, layout, campaigns, tables: manager, auth: directoryAuth, people, admin, members: membership, brand, clock: Date.now, log });
   await app.listen({ host: "0.0.0.0", port: cfg.port });
   log(`listening on :${cfg.port}`);
 
@@ -71,19 +77,7 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<Running> {
         throw new ControlError(e instanceof Error ? e.message : "the tables did not stop");
       });
     }
-    const st = admin.status();
-    const views = await manager.views();
-    return {
-      tables: views.map((v) => ({
-        n: v.n,
-        campaign: v.campaignId ?? null,
-        state: v.campaignId !== undefined ? "running" : (v.blocked ?? "free"),
-        license: st.tables.find((t) => t.n === v.n)?.license ?? "none",
-      })),
-      release: { version: st.version, ...st.release },
-      dnd5e: st.dnd5e,
-      signIn: cfg.signIn,
-    };
+    return controlStatus(admin.status(), await manager.views(), cfg.signIn);
   };
   const control = await serveControl(ctlSocket, command, log);
 
@@ -145,15 +139,16 @@ async function main(): Promise<void> {
         }
       }
       process.stderr.write(`tabletop: could not stop within ${STOP_GUARD_MS / 1000} s; Foundry processes killed\n`);
-      process.exit(1);
+      // At most 1 s more for the line: the stop stays within 30 s.
+      exitWhenDrained(1, undefined, undefined, 1_000);
     }, STOP_GUARD_MS).unref();
     started
       .then((r) => r.stop())
       .then(
-        (ok) => process.exit(ok ? 0 : 1),
+        (ok) => exitWhenDrained(ok ? 0 : 1),
         (e: unknown) => {
           process.stderr.write(`tabletop: could not stop: ${errorName(e)}\n`);
-          process.exit(1);
+          exitWhenDrained(1);
         },
       );
   };
@@ -166,7 +161,7 @@ async function main(): Promise<void> {
   } catch (e) {
     const line = e instanceof ConfigError ? `invalid configuration: ${e.message}` : `could not start: ${e instanceof Error ? e.message : String(e)}`;
     process.stderr.write(`tabletop: ${line.replace(/\s*\n\s*/g, " ")}\n`);
-    process.exit(e instanceof ConfigError ? 2 : 1);
+    exitWhenDrained(e instanceof ConfigError ? 2 : 1);
   }
 }
 

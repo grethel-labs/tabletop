@@ -12,11 +12,12 @@ import type { FastifyInstance } from "fastify";
 import { io } from "socket.io-client";
 import { type Campaign, CampaignStore } from "../src/campaigns.ts";
 import type { Config } from "../src/config.ts";
+import { serverJoin } from "../src/foundry/live.ts";
 import { Table } from "../src/foundry/table.ts";
 import { foundryUserId, syncStopped } from "../src/foundry/users.ts";
 import { ensureLayout, type Layout } from "../src/layout.ts";
 import { People } from "../src/people.ts";
-import type { AdminOps, AuthOps, TableOps } from "../src/ports.ts";
+import type { AdminOps, AuthOps, MemberGate, TableOps } from "../src/ports.ts";
 import { foundryRole, type Person } from "../src/rules.ts";
 import { buildServer } from "../src/web/server.ts";
 import { Cookies } from "../src/web/session.ts";
@@ -79,7 +80,10 @@ const tables = new Map<number, { table: Table; campaignId?: string }>();
 const portals: Portal[] = [];
 let portal: Portal;
 let trustedPortal: Portal;
-const cookies = new Cookies(KEY, false, Date.now);
+const cookies = new Cookies(KEY, false, Date.now, "admin-password-for-the-proxy-tests");
+
+// Foundry sessions join handed out: "<n> <session>" to the uid, as the table manager keeps them.
+const handed = new Map<string, string>();
 
 const ops: TableOps = {
   views: async () => [...tables].map(([n, t]) => ({ n, campaignId: t.campaignId, users: 0 })),
@@ -89,12 +93,19 @@ const ops: TableOps = {
   unload: async () => assert.fail("unload is not part of these tests"),
   memberChanged: async () => undefined,
   deleteIfUnloaded: async () => assert.fail("delete is not part of these tests"),
+  join: async (p, campaignId, n) => {
+    const session = await serverJoin(tables.get(n)!.table, p.uid, campaignId, KEY);
+    handed.set(`${n} ${session}`, p.uid);
+    return session;
+  },
+  playerOf: (n, session) => handed.get(`${n} ${session}`),
+  watch: () => undefined,
 };
 
 const unstubbed = async (): Promise<never> => {
   throw new Error("sign-in is not part of these tests");
 };
-const auth: AuthOps = { ldapSignIn: unstubbed, ldapMembers: unstubbed, oidcStart: unstubbed, oidcFinish: unstubbed, admitOidc: unstubbed };
+const auth: AuthOps = { ldapSignIn: unstubbed, ldapMembers: unstubbed, ldapIsMember: unstubbed, oidcStart: unstubbed, oidcFinish: unstubbed, admitOidc: unstubbed };
 
 // The admin side (release, licenses, installs) is not part of these tests.
 const adminOps: AdminOps = {
@@ -103,6 +114,9 @@ const adminOps: AdminOps = {
   acceptEula: () => undefined,
   installModule: async () => {
     throw new Error("installModule is not stubbed");
+  },
+  resetLicense: async () => {
+    throw new Error("resetLicense is not stubbed");
   },
   uploadRelease: async () => {
     throw new Error("uploadRelease is not stubbed");
@@ -133,14 +147,14 @@ function config(over: Partial<Config> = {}): Config {
   };
 }
 
-function build(over: Partial<Config> = {}): { app: FastifyInstance; logs: string[] } {
+function build(over: Partial<Config> = {}, members?: MemberGate): { app: FastifyInstance; logs: string[] } {
   const logs: string[] = [];
-  const app = buildServer({ cfg: config(over), layout, campaigns, tables: ops, auth, people: new People(layout), admin: adminOps, clock: Date.now, log: (l) => logs.push(l) });
+  const app = buildServer({ cfg: config(over), layout, campaigns, tables: ops, auth, people: new People(layout), admin: adminOps, members, clock: Date.now, log: (l) => logs.push(l) });
   return { app, logs };
 }
 
-async function listen(over: Partial<Config> = {}): Promise<Portal> {
-  const { app, logs } = build(over);
+async function listen(over: Partial<Config> = {}, members?: MemberGate): Promise<Portal> {
+  const { app, logs } = build(over, members);
   await app.listen({ host: "127.0.0.1", port: 0 });
   const { port } = app.server.address() as AddressInfo;
   const p = { app, origin: `http://127.0.0.1:${port}`, logs };
@@ -373,6 +387,56 @@ test("a member of campaign X gets 403 on table 2 while Y runs there, also for a 
   assert.equal(await upgrade(portal, `/play/2/${SOCKET_IO}`, { cookie }), 403);
   // The same upgrade on her own table goes through.
   assert.equal(await upgrade(portal, `/play/1/${SOCKET_IO}`, { cookie: jar.header(`${portal.origin}/play/1/socket.io/`) }), 101);
+});
+
+test("someone who left the group gets 403 at the table, and the portal closes their open socket", { timeout: 30_000 }, async () => {
+  const gone = new Set<string>();
+  const watchers: (() => void)[] = [];
+  const at = await listen({}, { left: (uid) => gone.has(uid), watch: (fn) => void watchers.push(fn) });
+  const { jar, csrf } = signedIn(carol);
+  assert.equal((await join(at, jar, csrf, x)).status, 303);
+  const socket = io(at.origin, {
+    path: "/play/1/socket.io",
+    transports: ["websocket"],
+    upgrade: false,
+    reconnection: false,
+    extraHeaders: { cookie: jar.header(`${at.origin}/play/1/socket.io/`), origin: at.origin },
+  });
+  try {
+    const user = await new Promise<string | null>((ok, fail) => {
+      socket.once("session", (s: { userId: string | null } | null) => ok(s?.userId ?? null));
+      socket.once("connect_error", fail);
+    });
+    assert.equal(user, foundryUserId("carol"));
+    const closed = new Promise<string>((done) => socket.once("disconnect", (reason) => done(reason)));
+    // Carol is still in campaign X; only the group says she left.
+    gone.add("carol");
+    for (const fn of watchers) fn();
+    assert.equal(await Promise.race([closed, new Promise((r) => setTimeout(() => r("open"), 3_000))]), "transport close");
+    assert.equal((await jar.fetch(`${at.origin}/play/1/game`)).status, 403);
+    assert.equal(await upgrade(at, `/play/1/${SOCKET_IO}`, { cookie: jar.header(`${at.origin}/play/1/socket.io/`) }), 403);
+    assert.ok(at.logs.some((l) => l.includes("carol")), at.logs.join("\n"));
+  } finally {
+    socket.close();
+  }
+});
+
+test("a browser's page request the gate refuses goes back home with a notice; other requests and upgrades keep 403", { timeout: 30_000 }, async () => {
+  const page = { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
+  const { jar, csrf } = signedIn(carol);
+  assert.equal((await join(portal, jar, csrf, x)).status, 303);
+  for (const path of ["/play/1/join", "/play/1/setup", "/play/2/game", "/play/2/join"]) {
+    const res = await jar.fetch(`${portal.origin}${path}`, { headers: page });
+    assert.equal(res.status, 303, `${path} answered ${res.status}`);
+    assert.equal(res.headers.get("location"), "/?notice=table", path);
+  }
+  assert.equal((await fetch(`${portal.origin}/play/1/game`, { headers: page, redirect: "manual" })).headers.get("location"), "/?notice=table");
+  assert.equal((await jar.fetch(`${portal.origin}/play/1/join`)).status, 403, "a request that is not for a page");
+  const post = await jar.fetch(`${portal.origin}/play/1/join`, { method: "POST", headers: { ...page, "content-type": FORM }, body: "action=join" });
+  assert.equal(post.status, 403);
+  assert.equal(await upgrade(portal, `/play/2/${SOCKET_IO}`, { ...page, cookie: jar.header(`${portal.origin}/play/2/socket.io/`) }), 403);
+  // Her own game still loads.
+  assert.equal((await jar.fetch(`${portal.origin}/play/1/game`, { headers: page })).status, 200);
 });
 
 test("without a portal session every /play request and upgrade gets 403", { timeout: 30_000 }, async () => {

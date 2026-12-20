@@ -1,7 +1,9 @@
 // Signed cookies: the portal session, the sign-in form's CSRF token and the OIDC round trip.
 // A value is base64url(JSON) "." base64url(HMAC-SHA256), each kind under its own key
-// HKDF(portalKey, kind). Nothing in them is secret from the browser; they only cannot be forged.
-import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
+// HKDF(portalKey, kind). The admin's session has its own key, salted with a hash of the admin
+// password: a new admin password ends every admin session. Nothing in them is secret from the
+// browser; they only cannot be forged.
+import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Person } from "../rules.ts";
 
 export const SESSION_MS = 12 * 3600_000;
@@ -11,6 +13,8 @@ export const OIDC_MS = 10 * 60_000;
 export interface Session extends Person {
   exp: number;
   csrf: string;
+  // When the session was issued (ms); 0 for a cookie from before sessions carried it.
+  iat: number;
 }
 
 export interface SignInForm {
@@ -25,7 +29,8 @@ export interface OidcRound {
   exp: number;
 }
 
-type Kind = "session" | "signin" | "oidc";
+// "admin": a session whose person is the emergency admin, in the same cookie as "session".
+type Kind = "session" | "admin" | "signin" | "oidc";
 
 interface CookieSpec {
   name: string;
@@ -35,12 +40,13 @@ interface CookieSpec {
 
 const COOKIES: Record<Kind, CookieSpec> = {
   session: { name: "tt", path: "/", maxAgeMs: SESSION_MS },
+  admin: { name: "tt", path: "/", maxAgeMs: SESSION_MS },
   signin: { name: "tt_form", path: "/signin", maxAgeMs: SIGNIN_FORM_MS },
   oidc: { name: "tt_oidc", path: "/signin/oidc", maxAgeMs: OIDC_MS },
 };
 
 // The names of the portal's own cookies; the /play proxy never passes them on to a table.
-export const PORTAL_COOKIES: readonly string[] = Object.values(COOKIES).map((c) => c.name);
+export const PORTAL_COOKIES: readonly string[] = [...new Set(Object.values(COOKIES).map((c) => c.name))];
 
 export const newToken = (): string => randomBytes(24).toString("base64url");
 
@@ -63,8 +69,13 @@ function cookieValues(header: string | undefined, name: string): string[] {
 const isStr = (v: unknown): v is string => typeof v === "string" && v !== "";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
+const isSession = (v: Record<string, unknown>): boolean =>
+  isStr(v.uid) && isStr(v.name) && typeof v.admin === "boolean" && isStr(v.csrf) && isNum(v.exp) && (v.iat === undefined || isNum(v.iat));
+
+// A person's session under the session key, the admin's only under the admin key.
 const VALID: Record<Kind, (v: Record<string, unknown>) => boolean> = {
-  session: (v) => isStr(v.uid) && isStr(v.name) && typeof v.admin === "boolean" && isStr(v.csrf) && isNum(v.exp),
+  session: (v) => isSession(v) && v.admin === false,
+  admin: (v) => isSession(v) && v.admin === true,
   signin: (v) => isStr(v.csrf) && isNum(v.exp),
   oidc: (v) => isStr(v.state) && isStr(v.verifier) && isStr(v.nonce) && isNum(v.exp),
 };
@@ -76,9 +87,11 @@ export class Cookies {
     portalKey: string,
     private readonly secure: boolean,
     private readonly now: () => number,
+    adminPassword: string,
   ) {
-    const key = (info: Kind) => Buffer.from(hkdfSync("sha256", portalKey, "", info, 32));
-    this.keys = { session: key("session"), signin: key("signin"), oidc: key("oidc") };
+    const key = (info: string, salt = "") => Buffer.from(hkdfSync("sha256", portalKey, salt, info, 32));
+    const admin = key("admin-session", createHash("sha256").update(adminPassword).digest("hex"));
+    this.keys = { session: key("session"), admin, signin: key("signin"), oidc: key("oidc") };
   }
 
   private mac(kind: Kind, payload: string): string {
@@ -129,12 +142,13 @@ export class Cookies {
   }
 
   session(header: string | undefined): Session | undefined {
-    const r = this.read("session", header);
-    return r && { uid: r.uid as string, name: r.name as string, admin: r.admin as boolean, csrf: r.csrf as string, exp: r.exp as number };
+    const r = this.read("session", header) ?? this.read("admin", header);
+    if (!r) return undefined;
+    return { uid: r.uid as string, name: r.name as string, admin: r.admin as boolean, csrf: r.csrf as string, exp: r.exp as number, iat: (r.iat as number | undefined) ?? 0 };
   }
 
   issueSession(p: Person): string {
-    return this.issue("session", { uid: p.uid, name: p.name, admin: p.admin, csrf: newToken() });
+    return this.issue(p.admin ? "admin" : "session", { uid: p.uid, name: p.name, admin: p.admin, csrf: newToken(), iat: this.now() });
   }
 
   signInForm(header: string | undefined): SignInForm | undefined {

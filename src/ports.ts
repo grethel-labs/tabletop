@@ -1,6 +1,6 @@
 // What the web layer needs from the rest of the portal. Task 13's TableManager implements
 // TableOps; AuthOps are the sign-in functions of src/auth, replaced by stubs in tests.
-import type { ldapMembers, ldapSignIn } from "./auth/ldap.ts";
+import type { ldapIsMember, ldapMembers, ldapSignIn } from "./auth/ldap.ts";
 import type { admitOidc, oidcFinish, oidcStart } from "./auth/oidc.ts";
 import type { LicenseState } from "./foundry/license.ts";
 import type { Table } from "./foundry/table.ts";
@@ -17,6 +17,23 @@ export interface TableOps {
   memberChanged(campaignId: string, actor: string): Promise<void>;
   // Runs remove unless a table holds the campaign (loaded or loading); false when it does.
   deleteIfUnloaded(campaignId: string, remove: () => void): Promise<boolean>;
+  // Joins the running world as p and returns Foundry's session, which the manager keeps as p's for
+  // table n. TableRefused when the campaign does not run there or p may not play it; JoinRefused
+  // when Foundry refuses.
+  join(p: Person, campaignId: string, n: number): Promise<string>;
+  // The uid a Foundry session of table n was handed to by join; undefined for any other session.
+  playerOf(n: number, session: string): string | undefined;
+  // fn runs whenever who may play at a table may have changed: a load, an unload, a member change.
+  watch(fn: () => void): void;
+}
+
+// The people who left the Directory's group (the membership refresh's last good read).
+export interface MemberGate {
+  // True when a person's session issued at iat (ms) has to end: a later good read of the group
+  // did not list them. Never for the admin, never without a Directory or a good read.
+  left(uid: string, iat: number): boolean;
+  // fn runs after a good read that changed who is in the group.
+  watch(fn: () => void): void;
 }
 
 // A load or unload the manager refused; the message is written for the person and is shown
@@ -31,6 +48,7 @@ export class TableRefused extends Error {
 export interface AuthOps {
   ldapSignIn: typeof ldapSignIn;
   ldapMembers: typeof ldapMembers;
+  ldapIsMember: typeof ldapIsMember;
   oidcStart: typeof oidcStart;
   oidcFinish: typeof oidcFinish;
   admitOidc: typeof admitOidc;
@@ -50,6 +68,8 @@ export interface TableSetup {
   signing: boolean;
   // The last license flow's error, without the key.
   error?: string;
+  // Why the running world's users may not match its campaign (a failed live update), without secrets.
+  warning?: string;
 }
 
 export interface AdminStatus {
@@ -74,6 +94,9 @@ export interface AdminOps {
   // tables in the background. AdminRefused without a release or when the text has changed.
   acceptEula(by: string, sha256: string): void;
   installModule(manifestUrl: string): Promise<{ id: string; version: string }>;
+  // Moves a free table's license of a changed key to the trash, so the key in the settings is
+  // applied. AdminRefused when its license is for that key; TableRefused while it is in use.
+  resetLicense(by: string, n: number): Promise<void>;
   // A release zip the admin uploaded, checked like a download. AdminRefused unless the release
   // step failed; ReleaseError when the zip fails a check.
   uploadRelease(zipPath: string): Promise<void>;

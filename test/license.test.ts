@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { ensureLicense, eulaAccepted, eulaText, licenseState, recordEulaAcceptance, redact } from "../src/foundry/license.ts";
+import { duplicateOf, ensureLicense, eulaAccepted, eulaText, licenseState, recordEulaAcceptance, redact, repeatedKeysLine } from "../src/foundry/license.ts";
 import { ensureLayout, type Layout } from "../src/layout.ts";
 import { Table } from "../src/foundry/table.ts";
 import { FAKE_FOUNDRY } from "./helpers/foundry-dir.ts";
@@ -58,7 +58,12 @@ test("after recordEulaAcceptance the table is signed, and a signed table is left
     return start(w);
   };
   const before = readFileSync(resolve(t1.dir, "Config/license.json"), "utf8");
-  assert.deepEqual(await ensureLicense(t1, "CCCCCCCCCCCCCCCCCCCCCCC3", layout, text), { state: "signed" });
+  assert.deepEqual(await ensureLicense(t1, KEY1, layout, text), { state: "signed" });
+  // Another key in the settings: the table holds the old key's license (R33); still nothing is
+  // started or written.
+  assert.deepEqual(await ensureLicense(t1, "CCCCCCCCCCCCCCCCCCCCCCC3", layout, text), { state: "key-changed" });
+  assert.equal(licenseState(t1, "cccc-cccc-cccc-cccc-cccc-ccc3"), "key-changed");
+  assert.equal(licenseState(t1, "aaaa aaaa-aaaaaaaaaaaaaaa1"), "signed", "the key is compared without spaces, dashes and case");
   assert.equal(readFileSync(resolve(t1.dir, "Config/license.json"), "utf8"), before);
   assert.equal(starts, 0, "a signed table was started");
   assert.deepEqual(t1.log(), logBefore, "a signed table was started");
@@ -127,4 +132,14 @@ test("a failure that names the key is redacted, with dashes or spaces around it"
   assert.ok(res.error?.includes("[license key]"));
   assert.ok(!res.error?.includes("AAAAA"), res.error);
   assert.equal(redact(`x ${plain} y`, " AAAAA-AAAAA-AAAAA-AAAAA-AAAA "), "x [license key] y");
+});
+
+test("a key repeats an earlier table's, spaces, dashes and case aside; the start's line names tables, never a key", () => {
+  const keys = [KEY1, KEY2, "aaaa-aaaa aaaa-aaaaaaaaaaa1", KEY2.toLowerCase(), "DDDDDDDDDDDDDDDDDDDDDDD4"];
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map((n) => duplicateOf(keys, n)), [undefined, undefined, 1, 2, undefined, undefined]);
+  const line = repeatedKeysLine(keys)!;
+  assert.equal(line, "license: license_keys repeats a key (table 3 as table 1, table 4 as table 2); one key runs one table, so those tables stay off");
+  assert.match(repeatedKeysLine([KEY1, KEY1])!, /\(table 2 as table 1\); .* so that table stays off$/);
+  assert.equal(repeatedKeysLine([KEY1, KEY2]), undefined);
+  for (const k of keys) assert.ok(!line.includes(k));
 });

@@ -11,6 +11,20 @@ import type { Html, Viewer } from "./html.ts";
 import type { Cookies, Session } from "./session.ts";
 
 export const DIRECTORY_DOWN = "The directory cannot be reached; try again later.";
+// The sign-in page's notice for someone signed out because they left the group (?notice=left).
+export const LEFT_GROUP = "left";
+// The home page's notice for a browser the proxy refused a page of a table (?notice=table).
+export const TABLE_REFUSED = "table";
+export const NOTICES: Record<string, string> = {
+  [LEFT_GROUP]: "You are no longer a member of the group.",
+  [TABLE_REFUSED]: "The table was unloaded or you are not let in; join again from here.",
+};
+
+// The notice a page was asked to show (?notice=<key>); undefined for any other value.
+export function noticeOf(query: unknown): string | undefined {
+  const key = (query as { notice?: unknown } | undefined)?.notice;
+  return typeof key === "string" && Object.hasOwn(NOTICES, key) ? NOTICES[key] : undefined;
+}
 export const PEOPLE_UNREADABLE = "The list of people who signed in cannot be read; the admin can see the log.";
 export const ROLE_NAMES: Record<string, string> = { gm: "Game master", player: "Player" };
 // Why a free table cannot be loaded, as the pages say it.
@@ -38,10 +52,17 @@ export interface Web {
   adminRate: RateLimit;
   // publicUrl without a trailing slash.
   base: string;
+  // The request's session, unless it is not genuine, has expired or its person left the group.
   session(req: FastifyRequest): Session | undefined;
-  // For GET pages: the session, or a redirect to /signin has been sent.
+  // Whether a genuine session still stands: its person has not left the group.
+  valid(s: Session): boolean;
+  // Set-Cookie lines that clear Foundry's session on every table's path.
+  tableCookies: string[];
+  // For GET pages: the session, or a redirect to /signin has been sent (with a notice and the
+  // cookie cleared for someone who left the group).
   signedIn(req: FastifyRequest, reply: FastifyReply): Session | undefined;
-  // For every POST but sign-in: the session if the form's csrf matches it, or 403 has been sent.
+  // For every POST but sign-in: the session if the form's csrf matches it, or 403 has been sent
+  // (or, for someone who left the group, what signedIn sends).
   posting(req: FastifyRequest, reply: FastifyReply): Session | undefined;
   // An own string field of the form; a repeated field (an array) counts as missing.
   field(req: FastifyRequest, name: string): string | undefined;
