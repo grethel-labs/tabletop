@@ -5,7 +5,7 @@ import { LdapUnavailable } from "../../auth/ldap.ts";
 import { OidcRefused, OidcUnavailable } from "../../auth/oidc.ts";
 import type { Person } from "../../rules.ts";
 import { document, html, type Html } from "../html.ts";
-import { DIRECTORY_DOWN, NOTICES, type Web } from "../context.ts";
+import { DIRECTORY_DOWN, noticeOf, type Web } from "../context.ts";
 import { newToken, sameToken } from "../session.ts";
 
 const PROVIDER_DOWN = "The sign-in provider cannot be reached; try again later.";
@@ -67,10 +67,9 @@ function finish(web: Web, reply: FastifyReply, p: Person, how: string): FastifyR
 export function signinRoutes(app: FastifyInstance, web: Web): void {
   const expired = "The sign-in form expired. Try again.";
 
-  app.get<{ Querystring: { notice?: string } }>("/signin", async (req, reply) => {
+  app.get("/signin", async (req, reply) => {
     if (web.session(req)) return reply.redirect("/");
-    const notice = req.query.notice;
-    return show(web, req, reply, 200, typeof notice === "string" && Object.hasOwn(NOTICES, notice) ? NOTICES[notice] : undefined);
+    return show(web, req, reply, 200, noticeOf(req.query));
   });
 
   app.post("/signin/ldap", async (req, reply) => {

@@ -16,6 +16,10 @@ const KEEP_LINES = 1_000;
 const TAIL_LINES = 30;
 const WORLD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const ANSI = /\x1b\[[0-9;]*m/g;
+// What Foundry's process gets of the portal's environment: what a Node program needs to run, and
+// the test fake's switches (test/fixtures/fake-foundry; Foundry reads none of them). Never the
+// portal's settings, the Directory's token or anything else the container holds.
+const CHILD_ENV = /^(PATH|HOME|LANG|LC_\w+|TZ|TMPDIR|NODE_\w+|FAKE_FOUNDRY_\w+)$/;
 
 // How long to wait: for the first answer after a start, for the exit after SIGTERM before
 // SIGKILL, and for an answer to api/status. Tests shorten them.
@@ -223,8 +227,8 @@ export class Table {
   #spawn(worldId: string | undefined): void {
     const args = [resolve(this.release.dir, "main.js"), `--dataPath=${this.dir}`, "--noupnp", "--noipdiscovery"];
     if (worldId !== undefined) args.push(`--world=${worldId}`);
-    // Foundry and its packages get none of the portal's settings.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("TABLETOP_")));
+    // Foundry and its packages get none of the portal's settings or secrets.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => CHILD_ENV.test(k)));
     this.#lines = [];
     this.#partial = { stdout: "", stderr: "" };
     const child = spawn(process.execPath, args, { cwd: this.dir, env, stdio: ["ignore", "pipe", "pipe"] });

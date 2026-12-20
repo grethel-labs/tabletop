@@ -974,7 +974,7 @@ test("a new campaign needs the person in the group now: the directory is asked; 
 test("without a Directory a new campaign asks no directory", async () => {
   const { app, campaigns } = setup({ cfg: { ldap: undefined, ldapSource: undefined, signIn: [] }, auth: { ldapIsMember: unstubbed("ldapIsMember") } });
   // A person's session as an OIDC sign-in would issue it.
-  const cookies = new Cookies(PORTAL_KEY, false, () => START);
+  const cookies = new Cookies(PORTAL_KEY, false, () => START, ADMIN_PASSWORD);
   const cookie = cookies.issueSession(person("alice", "Alice A")).split(";")[0]!;
   const res = await post(app, { cookie, csrf: cookies.session(cookie)!.csrf }, "/campaigns", { title: "Hers" });
   assert.equal(res.statusCode, 303, res.body);
@@ -1200,4 +1200,36 @@ test("the home page shows tables that are loading or stopping and offers neither
   assert.match(body, /<td>Table 3<\/td><td><span class="muted">Unloading<\/span><\/td>/);
   const options = [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]);
   assert.deepEqual(options, ["1"]);
+});
+
+// --- minor fixes
+
+test("the admin, who never plays, sees no Join button; a member does", async () => {
+  const { app, views } = setup();
+  const alice = await signIn(app, "alice");
+  const id = await newCampaign(app, alice, "Lost Mine");
+  views[0]!.campaignId = id;
+  assert.match((await get(app, alice, "/")).body, new RegExp(`action="/campaigns/${id}/join"`));
+  const admin = await signInAdmin(app);
+  const body = (await get(app, admin, "/")).body;
+  assert.match(body, /Lost Mine/);
+  assert.doesNotMatch(body, /\/join"/);
+});
+
+test("a new admin password ends the admin's sessions; people's sessions stay", async () => {
+  const one = setup();
+  const alice = await signIn(one.app, "alice");
+  const admin = await signInAdmin(one.app);
+  assert.equal((await get(one.app, admin, "/admin")).statusCode, 200);
+  const two = setup({ cfg: { adminPassword: "another-admin-password-0123" } });
+  assert.equal((await get(two.app, admin, "/admin")).headers.location, "/signin");
+  assert.equal((await get(two.app, admin, "/")).headers.location, "/signin");
+  assert.equal((await get(two.app, alice, "/")).statusCode, 200);
+});
+
+test("home shows the table notice the proxy sends a refused browser to; unknown notices show nothing", async () => {
+  const { app } = setup();
+  const alice = await signIn(app, "alice");
+  assert.match((await get(app, alice, "/?notice=table")).body, /<p class="notice">The table was unloaded or you are not let in; join again from here\.<\/p>/);
+  assert.doesNotMatch((await get(app, alice, "/?notice=%3Cb%3E")).body, /class="notice"/);
 });

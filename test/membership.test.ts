@@ -233,3 +233,20 @@ test("left: without a Directory nobody is refused", async () => {
   await membership.refresh();
   assert.equal(membership.left("bob", 0), false);
 });
+
+test("the last good read gives each member's name from the Directory", async () => {
+  let group: Person[] | "down" = [alice, person("bob", "Bob Builder")];
+  const { membership } = setup({
+    group: async () => {
+      if (group === "down") throw new LdapUnavailable("the directory failed: ConnectionError");
+      return group;
+    },
+  });
+  assert.equal(membership.name("bob"), undefined);
+  await membership.refresh();
+  assert.equal(membership.name("bob"), "Bob Builder");
+  assert.equal(membership.name("carol"), undefined);
+  group = "down";
+  await membership.refresh();
+  assert.equal(membership.name("bob"), "Bob Builder", "a failed read forgot the names");
+});

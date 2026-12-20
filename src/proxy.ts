@@ -4,6 +4,7 @@
 // whenever that may have changed (recheck). Foundry's join, setup, auth and license pages and its
 // admin-only create, update and quit views (R29) stay closed to players; the emergency admin
 // reaches setup only. Foundry's "session" cookie goes through only to the person it was handed to.
+// A browser's page request it refuses goes to the portal's home with a notice; anything else gets 403.
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -11,6 +12,7 @@ import { createProxyServer } from "http-proxy-3";
 import type { CampaignStore } from "./campaigns.ts";
 import type { TableOps } from "./ports.ts";
 import { canPlay, type Person } from "./rules.ts";
+import { TABLE_REFUSED } from "./web/context.ts";
 import { PORTAL_COOKIES, type Session } from "./web/session.ts";
 
 export interface ProxyDeps {
@@ -151,7 +153,11 @@ export function attachProxy(server: http.Server, deps: ProxyDeps): { close(): vo
       for (const listener of pages) listener.call(server, req, res);
       return;
     }
-    if ("status" in g) return void plain(res, g.status, g.text);
+    if ("status" in g) {
+      // A browser that asks for a page gets the portal's home and why, not a bare 403.
+      if (g.status === 403 && page(req)) return void res.writeHead(303, { location: `/?notice=${TABLE_REFUSED}`, "cache-control": "no-store" }).end();
+      return void plain(res, g.status, g.text);
+    }
     req.url = g.url;
     clean(req, g);
     // Foundry sets its cookies on Path=/: each table's go under its own prefix, so two tables in
@@ -186,6 +192,11 @@ export function attachProxy(server: http.Server, deps: ProxyDeps): { close(): vo
       }
     },
   };
+}
+
+// A browser's request for a page: GET or HEAD that accepts HTML.
+function page(req: IncomingMessage): boolean {
+  return (req.method === "GET" || req.method === "HEAD") && /\btext\/html\b/i.test(req.headers.accept ?? "");
 }
 
 function plain(res: ServerResponse, status: number, text: string): void {

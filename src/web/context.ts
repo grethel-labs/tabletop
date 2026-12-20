@@ -13,7 +13,18 @@ import type { Cookies, Session } from "./session.ts";
 export const DIRECTORY_DOWN = "The directory cannot be reached; try again later.";
 // The sign-in page's notice for someone signed out because they left the group (?notice=left).
 export const LEFT_GROUP = "left";
-export const NOTICES: Record<string, string> = { [LEFT_GROUP]: "You are no longer a member of the group." };
+// The home page's notice for a browser the proxy refused a page of a table (?notice=table).
+export const TABLE_REFUSED = "table";
+export const NOTICES: Record<string, string> = {
+  [LEFT_GROUP]: "You are no longer a member of the group.",
+  [TABLE_REFUSED]: "The table was unloaded or you are not let in; join again from here.",
+};
+
+// The notice a page was asked to show (?notice=<key>); undefined for any other value.
+export function noticeOf(query: unknown): string | undefined {
+  const key = (query as { notice?: unknown } | undefined)?.notice;
+  return typeof key === "string" && Object.hasOwn(NOTICES, key) ? NOTICES[key] : undefined;
+}
 export const PEOPLE_UNREADABLE = "The list of people who signed in cannot be read; the admin can see the log.";
 export const ROLE_NAMES: Record<string, string> = { gm: "Game master", player: "Player" };
 // Why a free table cannot be loaded, as the pages say it.

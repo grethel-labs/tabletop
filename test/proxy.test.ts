@@ -80,7 +80,7 @@ const tables = new Map<number, { table: Table; campaignId?: string }>();
 const portals: Portal[] = [];
 let portal: Portal;
 let trustedPortal: Portal;
-const cookies = new Cookies(KEY, false, Date.now);
+const cookies = new Cookies(KEY, false, Date.now, "admin-password-for-the-proxy-tests");
 
 // Foundry sessions join handed out: "<n> <session>" to the uid, as the table manager keeps them.
 const handed = new Map<string, string>();
@@ -419,6 +419,24 @@ test("someone who left the group gets 403 at the table, and the portal closes th
   } finally {
     socket.close();
   }
+});
+
+test("a browser's page request the gate refuses goes back home with a notice; other requests and upgrades keep 403", { timeout: 30_000 }, async () => {
+  const page = { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
+  const { jar, csrf } = signedIn(carol);
+  assert.equal((await join(portal, jar, csrf, x)).status, 303);
+  for (const path of ["/play/1/join", "/play/1/setup", "/play/2/game", "/play/2/join"]) {
+    const res = await jar.fetch(`${portal.origin}${path}`, { headers: page });
+    assert.equal(res.status, 303, `${path} answered ${res.status}`);
+    assert.equal(res.headers.get("location"), "/?notice=table", path);
+  }
+  assert.equal((await fetch(`${portal.origin}/play/1/game`, { headers: page, redirect: "manual" })).headers.get("location"), "/?notice=table");
+  assert.equal((await jar.fetch(`${portal.origin}/play/1/join`)).status, 403, "a request that is not for a page");
+  const post = await jar.fetch(`${portal.origin}/play/1/join`, { method: "POST", headers: { ...page, "content-type": FORM }, body: "action=join" });
+  assert.equal(post.status, 403);
+  assert.equal(await upgrade(portal, `/play/2/${SOCKET_IO}`, { ...page, cookie: jar.header(`${portal.origin}/play/2/socket.io/`) }), 403);
+  // Her own game still loads.
+  assert.equal((await jar.fetch(`${portal.origin}/play/1/game`, { headers: page })).status, 200);
 });
 
 test("without a portal session every /play request and upgrade gets 403", { timeout: 30_000 }, async () => {

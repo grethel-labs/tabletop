@@ -44,7 +44,7 @@ export interface WebDeps {
 export const directoryAuth: AuthOps = { ldapSignIn, ldapMembers, ldapIsMember, oidcStart, oidcFinish, admitOidc };
 
 function makeWeb(deps: WebDeps): Web {
-  const cookies = new Cookies(deps.cfg.portalKey, deps.cfg.publicUrl.startsWith("https:"), deps.clock);
+  const cookies = new Cookies(deps.cfg.portalKey, deps.cfg.publicUrl.startsWith("https:"), deps.clock, deps.cfg.adminPassword);
   const field = (req: FastifyRequest, name: string): string | undefined => {
     const body = req.body;
     if (typeof body !== "object" || body === null || !Object.hasOwn(body, name)) return undefined;

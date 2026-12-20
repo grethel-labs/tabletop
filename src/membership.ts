@@ -56,6 +56,11 @@ export class Membership implements MemberGate {
     this.#watchers.push(fn);
   }
 
+  // A member's name (cn) as the last good read gave it.
+  name(uid: string): string | undefined {
+    return this.#good?.names.get(uid);
+  }
+
   // One refresh at a time: a call while one runs waits for that one.
   refresh(): Promise<void> {
     this.#running ??= this.#refresh().finally(() => (this.#running = undefined));

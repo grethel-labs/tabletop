@@ -74,6 +74,13 @@ export function isAddressOrCidr(entry: string): boolean {
   }
 }
 
+// The portal's own address: http or https, a host, nothing but "/" after it, no user name.
+function isPortalUrl(raw: string): boolean {
+  if (!URL.canParse(raw) || /[?#]/.test(raw)) return false;
+  const u = new URL(raw);
+  return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "" && u.username === "" && u.password === "" && u.pathname === "/";
+}
+
 // A license key as Foundry compares it: without spaces and dashes, upper case.
 export function normalizeKey(key: string): string {
   return key.replace(/[\s-]/g, "").toUpperCase();
@@ -183,7 +190,13 @@ export function loadConfig(
   }
 
   const o = group("oidc", ["issuer", "client_id", "client_secret"]);
-  if (o && get("public_url") === undefined) problems.push("public_url is required when OIDC is set");
+  const publicUrl = get("public_url");
+  if (o && publicUrl === undefined) problems.push("public_url is required when OIDC is set");
+  if (publicUrl !== undefined && !isPortalUrl(publicUrl)) {
+    problems.push("public_url must be the portal's http or https address, without a path, query or user name");
+  }
+  const foundryVersion = get("foundry_version") ?? "14.371";
+  if (!/^\d+\.\d+$/.test(foundryVersion)) problems.push("foundry_version must be a generation and a build, both whole numbers, joined by a dot");
 
   // One process per key (spec anti-goal): a key listed twice would run two tables on it.
   const licenseKeys = list("license_keys");
@@ -204,12 +217,12 @@ export function loadConfig(
     dataDir,
     cacheDir: get("cache_dir") ?? `${dataDir}/cache`,
     port,
-    foundryVersion: get("foundry_version") ?? "14.371",
+    foundryVersion,
     foundryUsername: get("foundry_username"),
     foundryPassword: get("foundry_password"),
     licenseKeys,
     group: get("group") ?? "tabletop",
-    publicUrl: get("public_url") ?? `http://localhost:${port}`,
+    publicUrl: publicUrl ?? `http://localhost:${port}`,
     ldap,
     ldapSource,
     signIn: [...(ldap ? (["ldap"] as const) : []), ...(o ? (["oidc"] as const) : [])],
