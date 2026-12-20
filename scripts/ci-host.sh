@@ -29,12 +29,6 @@ service="$release/bin/service"
 config="$release/examples/tabletop.env"
 field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
 
-# With the stand-in portal: a table process that ignores SIGTERM, for the stop below.
-if [ "$(cat "$release/BUNDLE-PORTAL" 2>/dev/null)" = stub ]; then
-  mkdir -p /etc/systemd/system/tabletop.service.d
-  printf '[Service]\nEnvironment=TABLETOP_STUB_TABLE=1\n' > /etc/systemd/system/tabletop.service.d/stub.conf
-fi
-
 out=$("$service" apply --config "$config" --format json) || { echo "$out"; journalctl -u tabletop --no-pager | tail -n 30; fail "apply"; }
 [ "$(field result <<< "$out")" = changed ] || fail "apply: $out"
 ok "apply installs $version and it answers /healthz"

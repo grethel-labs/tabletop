@@ -93,22 +93,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Which portal goes into the image
-        id: context
-        run: |
-          scripts/image-context.sh "$RUNNER_TEMP/stub-context" >> "$GITHUB_OUTPUT"
-          if grep -q '^portal=stub' "$GITHUB_OUTPUT"; then
-            if [ "$PUBLISH" = true ]; then
-              echo "::error::The portal has no build script; a release never ships the stand-in scripts/stub-portal."
-              exit 1
-            fi
-            echo "::notice::Dry run with the stand-in scripts/stub-portal; a release would stop here."
-          fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ${{ steps.context.outputs.context }}
+          context: .
           file: container/Dockerfile
           build-args: |
             VERSION=${{ env.VERSION }}
@@ -117,10 +106,8 @@ jobs:
           tags: tabletop:release
           provenance: false
       - name: Try it sealed, as OpsTend's sandbox does
-        env:
-          PORTAL: ${{ steps.context.outputs.portal }}
         run: |
-          if [ "$PORTAL" = stub ]; then scripts/ci-container.sh tabletop:release stub; else scripts/ci-container.sh tabletop:release; fi
+          scripts/ci-container.sh tabletop:release
           said=$(docker image inspect tabletop:release --format '{{ index .Config.Labels "org.opencontainers.image.version" }}')
           [ "$said" = "$VERSION" ] || { echo "::error::the image says version $said, not $VERSION"; exit 1; }
 
@@ -146,7 +133,7 @@ jobs:
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ${{ steps.context.outputs.context }}
+          context: .
           file: container/Dockerfile
           build-args: |
             VERSION=${{ env.VERSION }}
@@ -272,16 +259,7 @@ jobs:
           node-version: 24.24.0
           package-manager-cache: false
       - name: The host bundle
-        run: |
-          scripts/bundle.sh "$VERSION" "$RUNNER_TEMP/out"
-          portal=$(tar -xzOf "$RUNNER_TEMP/out/tabletop-$VERSION.tar.gz" "tabletop-$VERSION/BUNDLE-PORTAL")
-          if [ "$portal" != real ]; then
-            if [ "$PUBLISH" = true ]; then
-              echo "::error::The bundle holds the stand-in portal; a release never ships it."
-              exit 1
-            fi
-            echo "::notice::Dry run with the stand-in scripts/stub-portal; a release would stop here."
-          fi
+        run: scripts/bundle.sh "$VERSION" "$RUNNER_TEMP/out"
       - name: LXC template
         run: scripts/build-lxc.sh "$RUNNER_TEMP/out/tabletop-$VERSION.tar.gz" "$RUNNER_TEMP/out"
       - name: Tools for the VM image
