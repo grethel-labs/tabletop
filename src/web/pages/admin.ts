@@ -53,7 +53,7 @@ function step(s: Step): Html | string {
 }
 
 function tail(lines: string[]): Html {
-  return lines.length > 0 ? html`<pre class="log">${lines.join("\n")}</pre>` : html`<p class="muted">No lines yet.</p>`;
+  return lines.length > 0 ? html`<pre class="log">${lines.join("\n")}</pre>` : html`<p class="muted empty">No lines yet.</p>`;
 }
 
 // license.html as plain text: its own markup never reaches the page.
@@ -150,13 +150,13 @@ ${st.release.state === "failed"
 ${views.length > 0
   ? html`<table><thead><tr><th>Table</th><th>License</th><th>Campaign</th><th>Users</th><th></th></tr></thead>
 <tbody>${views.map(table)}</tbody></table>`
-  : html`<p class="muted">No tables: the portal has no license keys.</p>`}
+  : html`<p class="muted empty">No tables: the portal has no license keys.</p>`}
 </section>
 <section class="card">
 <h2>Modules</h2>
 ${st.modules.length > 0
   ? html`<table><tbody>${st.modules.map((m) => html`<tr><td>${m.id}</td><td>${m.version}</td></tr>`)}</tbody></table>`
-  : html`<p class="muted">No modules.</p>`}
+  : html`<p class="muted empty">No modules.</p>`}
 <form method="post" action="/admin/modules" class="row">${csrfField(v)}
 <label>Manifest URL <input type="url" name="url" required placeholder="https://github.com/.../module.json"></label>
 <button class="primary">Install</button></form>
@@ -171,7 +171,7 @@ ${campaigns.length > 0
   ? html`<table><tbody>${campaigns.map(
       (c) => html`<tr><td><a href="/campaigns/${c.id}">${c.title}</a></td><td>owner ${c.owner}</td><td>${Object.values(c.members).filter((r) => r !== "removed").length} members</td></tr>`,
     )}</tbody></table>`
-  : html`<p class="muted">No campaigns.</p>`}
+  : html`<p class="muted empty">No campaigns.</p>`}
 </section>
 <section class="card">
 <h2>Logs</h2>

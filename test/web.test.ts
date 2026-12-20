@@ -1063,6 +1063,24 @@ test("the stylesheet needs no session", async () => {
   assert.match(String(res.headers["content-type"]), /^text\/css/);
 });
 
+test("every pattern the stylesheet names is served same-origin as SVG, without a session; others are 404", async () => {
+  const { app } = setup();
+  const css = (await get(app, undefined, "/style.css")).body;
+  const named = [...css.matchAll(/url\((\/pattern-[a-z]+\.svg)\)/g)].map((m) => m[1]!);
+  assert.deepEqual([...new Set(named)].sort(), ["/pattern-band.svg", "/pattern-corner.svg", "/pattern-knot.svg", "/pattern-seal.svg", "/pattern-vignette.svg"]);
+  assert.doesNotMatch(css, /url\((?!\/pattern-)/, "the stylesheet loads something else");
+  for (const path of named) {
+    const res = await get(app, undefined, path);
+    assert.equal(res.statusCode, 200, path);
+    assert.equal(res.headers["content-type"], "image/svg+xml", path);
+    assert.match(String(res.headers["content-security-policy"]), /default-src 'none'/, path);
+    assert.match(res.body, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/, path);
+  }
+  for (const path of ["/pattern-nope.svg", "/pattern-seal.svgz", "/pattern-SEAL.svg", "/pattern-constructor.svg", "/pattern-.svg"]) {
+    assert.equal((await get(app, undefined, path)).statusCode, 404, path);
+  }
+});
+
 // --- people.json
 
 test("People keeps the people who signed in, newest name wins, reserved uids never", () => {

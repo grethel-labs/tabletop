@@ -58,13 +58,13 @@ export function homeRoutes(app: FastifyInstance, web: Web): void {
 ${mine.length > 0
   ? html`<table><thead><tr><th>Title</th><th>Role</th><th>Where</th><th></th></tr></thead>
 <tbody>${mine.map((c) => campaignRow(p, v, c, views))}</tbody></table>`
-  : html`<p class="muted">No campaigns yet.</p>`}
+  : html`<p class="muted empty">No campaigns yet.</p>`}
 </section>
 <section class="card">
 <h2>Tables</h2>
 ${views.length > 0
   ? html`<table><tbody>${views.map((t) => tableRow(p, v, t, t.campaignId ? byId.get(t.campaignId) : undefined))}</tbody></table>`
-  : html`<p class="muted">No tables: the portal has no license keys.</p>`}
+  : html`<p class="muted empty">No tables: the portal has no license keys.</p>`}
 </section>
 ${p.admin
   ? ""

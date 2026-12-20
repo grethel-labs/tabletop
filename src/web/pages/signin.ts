@@ -31,9 +31,9 @@ function page(web: Web, csrf: string, notice?: string, info = false): Html {
   const admin = cfg.ldap || cfg.oidc ? html`<details><summary>Emergency admin</summary>${adminForm}</details>` : adminForm;
   return document(
     "Sign in",
-    html`<section class="card auth"><h1>Sign in</h1>
+    html`<div class="stage"><section class="card auth"><h1>Sign in</h1>
 ${notice ? html`<p class="notice${info ? " info" : ""}">${notice}</p>` : ""}
-${ldap}${oidc}${admin}</section>`,
+${ldap}${oidc}${admin}</section></div>`,
   );
 }
 
