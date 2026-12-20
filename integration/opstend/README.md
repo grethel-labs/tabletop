@@ -34,8 +34,9 @@ person:
    publish port 8080 under the portal's host name with **Settings → Public access**,
    limited to the address ranges of your networks (LAN, VPN), optionally with sign-in in
    front. Then set **Address of the portal** (`public_url`) to `https://<that name>`,
-   and **Addresses of the public entry** (`trusted_proxies`) to where the entry connects
-   from. Without it every player shares the entry's address for the sign-in limit, and
+   also without OpenID Connect (the cookies' `Secure` flag and the `X-Forwarded-Proto`
+   sent to Foundry follow it only), and **Addresses of the public entry**
+   (`trusted_proxies`) to where the entry connects from. Without it every player shares the entry's address for the sign-in limit, and
    ten wrong admin passwords from anyone lock `admin` out for five minutes. OpsTend gives
    that address no fixed value:
    - **Entry on the same host as tabletop:** OpsTend connects the two through a network

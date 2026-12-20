@@ -43,6 +43,34 @@ built portal, without Foundry. Nothing has run on a fleet yet.
 - **An emergency admin.** `admin` with a password of its own, for when the Directory or
   the sign-in service is down.
 
+## Tables and the admin page
+
+`/admin` is for the emergency admin only. It shows, for each table, its license state,
+the loaded campaign and who is on it; the progress of the Foundry release, the dnd5e
+system and the licenses; when the group's members were last checked; and the tail of
+the logs. From there the admin can:
+
+- **accept Foundry's license agreement.** The page shows the release's own
+  `license.html`; the acceptance is recorded with who and when. No table's license is
+  signed before that;
+- **force a table to unload**, also with players on it;
+- **install a module** from its GitHub manifest URL;
+- **upload the Foundry release** as a zip (200–300 MB, at most 1 GiB), offered only after
+  the download from foundryvtt.com has failed.
+
+A table shows **Not ready yet** and loads nothing until the release, the dnd5e system and
+its license are ready.
+
+**Campaigns.** A deleted campaign goes to the trash and is removed after 30 days; the
+portal checks at start and daily. A campaign's owner who leaves the group is shown as
+"removed" and blocked in Foundry, but stays the owner: only the Directory check removes an
+owner. When the owner comes back, a game master or the admin can make them game master
+again, nothing more.
+
+**From OpsTend**, two actions talk to the running portal: **Show the tables** (only reads)
+and **Unload all tables** (recorded in the audit log with the actor `ctl`). Outside
+OpsTend: `node dist/ctl.js status|unload-all` beside the portal.
+
 ## What exists
 
 | Path | What it is |
@@ -91,7 +119,7 @@ application's settings and the Directory comes from OpsTend.
 | `foundry_version` | `14.371` | the Foundry build |
 | `admin_password` | – | the emergency admin `admin`, at least 16 characters (secret) |
 | `portal_key` | – | root of sessions and derived passwords, at least 16 characters (secret; OpsTend makes it) |
-| `public_url` | – | the address people open, `https://…`; needed for OpenID Connect |
+| `public_url` | – | the address people open, `https://…`; needed for OpenID Connect, and behind TLS (always under OpsTend) also without it: the cookies' `Secure` flag and the `X-Forwarded-Proto` sent to Foundry follow it only |
 | `group` | `tabletop` | the Directory group whose members may sign in |
 | `trusted_proxies` | – | CIDRs the reverse proxy connects from; only their forwarded headers are believed. Without it every client shares the proxy's address for the sign-in limit (under OpsTend: [integration/opstend/README.md](integration/opstend/README.md)) |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | – | from the identity service's `client-key-add` |
