@@ -15,6 +15,7 @@ import { ensureLayout, type Layout } from "../src/layout.ts";
 import { TableRefused } from "../src/ports.ts";
 import type { Person } from "../src/rules.ts";
 import { TableManager, type ManagerOptions } from "../src/tables.ts";
+import { stubRelease } from "./fixtures/stub-foundry.ts";
 import { FAKE_FOUNDRY } from "./helpers/foundry-dir.ts";
 
 const RELEASE = { dir: FAKE_FOUNDRY, build: "14.371" };
@@ -555,4 +556,44 @@ test("installs into shared/ wait for a table's start, and a start waits for an i
   } finally {
     await unloadAll(m);
   }
+});
+
+test("unloadAll stops every table at once, each through unload as the actor, without a crash line", { timeout: 60_000 }, async () => {
+  const { layout, store, cfg, logs } = setup();
+  // A Foundry that ignores SIGTERM: each stop waits stopMs (2 s) before SIGKILL.
+  const m = new TableManager(cfg, layout, stubRelease(resolve(layout.cache, "stubborn"), "stubborn"), store, {
+    table: { readyMs: 20_000, stopMs: 2_000 },
+    memoryMax: () => String(16 * GIB),
+    log: (l) => logs.push(l),
+  });
+  const one = campaign(store, "One", { alice: "gm" });
+  const two = campaign(store, "Two", { alice: "gm" });
+  try {
+    await m.load(alice, one, 1);
+    await m.load(alice, two, 2);
+    const pids = [m.table(1)!.pid!, m.table(2)!.pid!];
+    const began = Date.now();
+    await m.unloadAll("ctl");
+    const took = Date.now() - began;
+    // One table after the other would take 4 s.
+    assert.ok(took >= 1_900 && took < 3_500, `unloadAll took ${took} ms`);
+    for (const pid of pids) {
+      assert.throws(() => process.kill(pid, 0), "a table's Foundry still runs");
+    }
+    assert.deepEqual([1, 2, 3].map((n) => m.loaded(n)), [undefined, undefined, undefined]);
+  } finally {
+    await unloadAll(m);
+  }
+  assert.deepEqual(
+    audit(layout)
+      .map((l) => [l.actor, l.action, l.table, l.campaign])
+      .sort((a, b) => String(a).localeCompare(String(b))),
+    [
+      ["alice", "load", 1, one],
+      ["alice", "load", 2, two],
+      ["ctl", "unload", 1, one],
+      ["ctl", "unload", 2, two],
+    ],
+  );
+  assert.ok(!logs.some((l) => /exited without a stop/.test(l)), logs.join("\n"));
 });

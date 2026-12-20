@@ -207,7 +207,8 @@ ${accepted
   // The release zip as a fallback for the download. multipart/form-data is taken on this route
   // only; the csrf field comes before the file and is checked before anything is written.
   app.register(async (scope) => {
-    await scope.register(multipart, { limits: { fileSize: web.admin.maxUpload, files: 1, fields: 1, parts: 2, fieldSize: 256 } });
+    // At fileSize the file ends early and is marked truncated, the only size check (no thrown error).
+    await scope.register(multipart, { throwFileSizeLimit: false, limits: { fileSize: web.admin.maxUpload, files: 1, fields: 1, parts: 2, fieldSize: 256 } });
     scope.post("/admin/release", async (req, reply) => {
       const s = web.session(req);
       if (!s) return web.send(reply, 403, message("Refused", "This form has expired or did not come from this portal. Go back, reload the page and try again."));

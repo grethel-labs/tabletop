@@ -190,6 +190,22 @@ export class TableManager implements TableOps {
     });
   }
 
+  // Every table at once, each through unload as an admin named actor ("shutdown" for the portal's
+  // stop, "ctl" for the control command): its lock, its audit line, no false crash. Rejects after
+  // all were tried, naming the tables that did not stop.
+  async unloadAll(actor: string): Promise<void> {
+    const by: Person = { uid: actor, name: actor, admin: true };
+    const ns = [...this.#tables.keys()];
+    const results = await Promise.allSettled(ns.map((n) => this.unload(by, n)));
+    const failed: number[] = [];
+    for (const [i, r] of results.entries()) {
+      if (r.status === "fulfilled") continue;
+      failed.push(ns[i]!);
+      this.#log(`table ${ns[i]}: did not stop: ${r.reason instanceof Error ? r.reason.name : "error"}`);
+    }
+    if (failed.length > 0) throw new Error(`table${failed.length > 1 ? "s" : ""} ${failed.join(", ")} did not stop`);
+  }
+
   // A running world follows its campaign's members at once; a stopped one at its next load.
   async memberChanged(campaignId: string, actor: string): Promise<void> {
     const n = [...this.#holds].find(([, h]) => h.campaignId === campaignId)?.[0];

@@ -6,9 +6,11 @@
     "node": ">=24.22.3 <25"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "dev": "tsx src/main.ts",
     "test": "tsx --test --test-concurrency=1 'test/**/*.test.ts'",
-    "check": "tsc --noEmit",
-    "start": "tsx src/main.ts"
+    "check": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
