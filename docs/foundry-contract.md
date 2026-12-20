@@ -114,6 +114,8 @@ a system or module folder cannot be read-only or shared by two running tables (t
   strip any other. Foundry then sees no session and sends the browser to its join page,
   which the proxy refuses. Sign-in and sign-out clear `session` on every `/play/<n>/` path.
   The portal closes an upgraded connection once its person may no longer play there.
+  This relies on Foundry keeping the join's session while the person plays: on 14.371 the
+  game page and the game socket set no other (contract test, tried on 2026-12-20).
 - Block for players: `/play/<n>/join`, `/play/<n>/setup`, `/play/<n>/auth`,
   `/play/<n>/license`, and Foundry's admin-only views `/play/<n>/create`,
   `/play/<n>/update` and `/play/<n>/quit`. The emergency admin reaches `/play/<n>/setup`

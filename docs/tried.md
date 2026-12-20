@@ -67,6 +67,11 @@ as the data path (`TABLETOP_TEST_FOUNDRY=/srv/foundry/14.371`,
 the fake, because a real key cannot be applied again. The SHA-256 of table 1's
 `Config/license.json` was the same before and after; no Foundry process was left.
 
+A later contract test, run on 2026-12-20 against the same Foundry and table: after a join,
+neither the game page nor the game socket set a new `session` cookie, and the join's session
+still opened the game after the socket connected. The proxy forwards only that session for
+that person, so this is what keeps players in the game.
+
 ## The portal end to end
 
 Tried on 2026-12-20 between 13:56 and 14:02 UTC in the test container (LXC 9601 on cn-0001).
@@ -163,5 +168,14 @@ fixtures:
   about 13 s at that moment; otherwise the 28 s guard kills Foundry and exits 1.
 - Admin sign-in rate limits on the real Foundry.
 - `externalAdminAuth`.
+- The changes after the final review, which came after this trial, against the real Foundry,
+  except the session check above:
+  - people who left the group being signed out;
+  - the portal closing game sockets;
+  - the password reset at join;
+  - the `key-changed` and `duplicate-key` license states and "Reset license";
+  - Foundry's reduced environment.
+
+  They are tested against the fake.
 - The image, the OpsTend adapter and the installer are tried by the delivery
   ([delivery-tried.md](delivery-tried.md)).
