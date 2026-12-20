@@ -88,6 +88,7 @@ const ops: TableOps = {
   load: async () => assert.fail("load is not part of these tests"),
   unload: async () => assert.fail("unload is not part of these tests"),
   memberChanged: async () => undefined,
+  deleteIfUnloaded: async () => assert.fail("delete is not part of these tests"),
 };
 
 const unstubbed = async (): Promise<never> => {

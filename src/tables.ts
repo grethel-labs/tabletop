@@ -1,0 +1,254 @@
+// The tables: one Table per license key for the portal's life, loaded and unloaded one
+// operation at a time per table. Tables start empty; nothing is loaded again after a restart.
+import { appendFileSync, readFileSync } from "node:fs";
+import { totalmem } from "node:os";
+import { resolve } from "node:path";
+import type { Campaign, CampaignStore } from "./campaigns.ts";
+import type { Config } from "./config.ts";
+import { JoinRefused, syncLive } from "./foundry/live.ts";
+import type { Release } from "./foundry/release.ts";
+import { Table, cleanStale, type TableOptions } from "./foundry/table.ts";
+import { syncStopped, type DesiredUser } from "./foundry/users.ts";
+import type { Layout } from "./layout.ts";
+import { type TableOps, TableRefused } from "./ports.ts";
+import { canLoad, canSee, canUnload, foundryRole, type LoadDecision, type Person, type TableView } from "./rules.ts";
+
+const MIB = 2 ** 20;
+// About 1 GiB per table plus the portal (spec: OpsTend adapter, resources).
+const PORTAL_MB = 512;
+const TABLE_MB = 1024;
+
+const REFUSALS: Record<Exclude<LoadDecision, { ok: true }>["reason"], string> = {
+  "not-member": "Only members of a campaign can load it.",
+  "in-use": "People are playing at that table. Only the admin can load another campaign there now.",
+  "loaded-elsewhere": "This campaign already runs at another table. Unload it there first.",
+};
+
+export interface ManagerOptions {
+  // Timing for the Table objects; tests shorten it.
+  table?: TableOptions;
+  // The cgroup's memory.max as text ("max" or bytes); undefined when it cannot be read.
+  memoryMax?: () => string | undefined;
+  totalMemory?: () => number;
+  // A member's display name for their world user; the uid when there is none.
+  names?: (uid: string) => string | undefined;
+  // One line per event; never a secret. Default: console.log.
+  log?: (line: string) => void;
+  clock?: () => number;
+}
+
+function readMemoryMax(): string | undefined {
+  try {
+    return readFileSync("/sys/fs/cgroup/memory.max", "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+// A campaign that table n holds: while it loads (ready false) and while it runs.
+interface Hold {
+  campaignId: string;
+  ready: boolean;
+}
+
+export class TableManager implements TableOps {
+  readonly #tables = new Map<number, Table>();
+  readonly #holds = new Map<number, Hold>();
+  // Tables a process the portal did not start still answers on; never started by this portal.
+  readonly #busy = new Set<number>();
+  readonly #queues = new Map<number, Promise<void>>();
+  readonly #max: number;
+  readonly #names: (uid: string) => string | undefined;
+  readonly #log: (line: string) => void;
+  readonly #clock: () => number;
+
+  constructor(
+    readonly cfg: Config,
+    readonly layout: Layout,
+    readonly release: Release,
+    readonly campaigns: CampaignStore,
+    options: ManagerOptions = {},
+  ) {
+    cfg.licenseKeys.forEach((_key, i) => {
+      const n = i + 1;
+      this.#tables.set(n, new Table(n, layout, release, cfg.portalKey, options.table));
+    });
+    this.#max = maxTables(cfg.licenseKeys.length, (options.memoryMax ?? readMemoryMax)(), (options.totalMemory ?? totalmem)());
+    this.#names = options.names ?? (() => undefined);
+    this.#log = options.log ?? ((line) => console.log(line));
+    this.#clock = options.clock ?? Date.now;
+  }
+
+  // At portal start, before any load: removes what a crash left (sockets, links, Foundry's lock)
+  // and marks tables that a leftover process still runs as busy. Starts nothing.
+  async prepare(): Promise<void> {
+    for (const n of await cleanStale(this.layout)) {
+      if (!this.#tables.has(n)) continue;
+      this.#busy.add(n);
+      this.#log(`table ${n}: a process the portal did not start answers on its socket; the table stays unused`);
+    }
+  }
+
+  // min(license keys, (memory - 512 MiB) / 1 GiB): tables beyond it are never started.
+  maxTables(): number {
+    return this.#max;
+  }
+
+  async views(): Promise<TableView[]> {
+    return Promise.all(
+      [...this.#tables.keys()].map(async (n): Promise<TableView> => {
+        const campaignId = this.loaded(n);
+        if (campaignId === undefined) return { n, users: 0 };
+        return { n, campaignId, users: await this.#users(n).catch(() => 0) };
+      }),
+    );
+  }
+
+  // The campaign running at table n; undefined while it is free or loading.
+  loaded(n: number): string | undefined {
+    const hold = this.#holds.get(n);
+    return hold?.ready ? hold.campaignId : undefined;
+  }
+
+  table(n: number): Table | undefined {
+    return this.#tables.get(n);
+  }
+
+  // Rules, users re-read inside the lock, stop the current world, write the world's users, start.
+  load(p: Person, campaignId: string, n: number): Promise<void> {
+    return this.#locked(n, async () => {
+      const table = this.#usable(n);
+      const current = this.#holds.get(n)?.campaignId;
+      // A player connecting meanwhile counts; a world that does not answer counts as in use.
+      const users = current === undefined ? 0 : await this.#users(n).catch(() => 1);
+      // From here to the hold there is no await: the campaign as stored now, and no other table
+      // can take it in between.
+      const c = this.campaigns.get(campaignId);
+      if (!c) throw new TableRefused("This campaign no longer exists.");
+      if (current === campaignId) {
+        if (!canSee(p, c)) throw new TableRefused(REFUSALS["not-member"]);
+        return;
+      }
+      const elsewhere = [...this.#holds].some(([m, h]) => m !== n && h.campaignId === campaignId);
+      const decision = canLoad(p, c, { n, campaignId: current, users }, elsewhere);
+      if (!decision.ok) throw new TableRefused(REFUSALS[decision.reason]);
+      this.#holds.set(n, { campaignId, ready: false });
+      try {
+        await table.stop();
+        await syncStopped(resolve(this.layout.campaigns, campaignId, "world"), campaignId, this.cfg.portalKey, this.#desired(c));
+        await table.start(campaignId);
+      } catch (e) {
+        this.#holds.delete(n);
+        if (e instanceof Error && /a process answers on its socket/.test(e.message)) {
+          this.#busy.add(n);
+          throw new TableRefused(busyMessage(n));
+        }
+        throw e;
+      }
+      this.#holds.set(n, { campaignId, ready: true });
+      this.#audit(p.uid, "load", n, campaignId, current === undefined ? {} : { replaced: current });
+    });
+  }
+
+  // A member of the loaded campaign while nobody plays, or the admin at any time.
+  unload(p: Person, n: number): Promise<void> {
+    return this.#locked(n, async () => {
+      const table = this.#tables.get(n);
+      const current = this.#holds.get(n)?.campaignId;
+      if (!table || current === undefined) return;
+      const users = await this.#users(n).catch(() => 1);
+      if (!canUnload(p, { n, campaignId: current, users }, this.campaigns.get(current))) {
+        throw new TableRefused("Only a member of the loaded campaign can unload it, and only while nobody plays.");
+      }
+      await table.stop();
+      this.#holds.delete(n);
+      this.#audit(p.uid, users > 0 ? "force-unload" : "unload", n, current);
+    });
+  }
+
+  // A running world follows its campaign's members at once; a stopped one at its next load.
+  async memberChanged(campaignId: string, actor = "portal"): Promise<void> {
+    const n = [...this.#holds].find(([, h]) => h.campaignId === campaignId)?.[0];
+    if (n === undefined) return;
+    await this.#locked(n, async () => {
+      if (this.loaded(n) !== campaignId) return;
+      const c = this.campaigns.get(campaignId);
+      if (!c) return;
+      try {
+        await syncLive(this.#tables.get(n)!, campaignId, this.cfg.portalKey, this.#desired(c));
+      } catch (e) {
+        // The world's portal user has the hash of an earlier portal key: the next load syncs it.
+        if (!(e instanceof JoinRefused)) throw e;
+        this.#log(`table ${n}: ${campaignId}: members not updated in the running world: ${e.name}; they follow at the next load`);
+        return;
+      }
+      this.#audit(actor, "member-sync", n, campaignId);
+    });
+  }
+
+  // Runs remove (the campaign's delete) unless a table holds the campaign, with every table's lock
+  // held: no load is under way, and a load after it finds the campaign gone.
+  deleteIfUnloaded(campaignId: string, remove: () => void): Promise<boolean> {
+    const all = [...this.#tables.keys()].sort((a, b) => a - b);
+    const under = (i: number): Promise<boolean> => {
+      if (i < all.length) return this.#locked(all[i]!, () => under(i + 1));
+      if ([...this.#holds.values()].some((h) => h.campaignId === campaignId)) return Promise.resolve(false);
+      remove();
+      return Promise.resolve(true);
+    };
+    return under(0);
+  }
+
+  #usable(n: number): Table {
+    const table = this.#tables.get(n);
+    if (!table) throw new TableRefused(`There is no table ${n}.`);
+    if (n > this.#max) throw new TableRefused(`Table ${n} cannot run: the portal has not enough memory for it.`);
+    if (this.#busy.has(n)) throw new TableRefused(busyMessage(n));
+    return table;
+  }
+
+  async #users(n: number): Promise<number> {
+    return (await this.#tables.get(n)!.status()).users;
+  }
+
+  // Every member, a removed one as role 0 so that the world blocks them.
+  #desired(c: Campaign): DesiredUser[] {
+    return Object.entries(c.members).map(([uid, role]) => ({ uid, name: this.#names(uid) ?? uid, role: foundryRole(role) }));
+  }
+
+  // Who, what, which table and campaign, when. Never a password, cookie or key.
+  #audit(actor: string, action: string, n: number, campaignId: string, extra: { replaced?: string } = {}): void {
+    const line = { at: new Date(this.#clock()).toISOString(), actor, action, table: n, campaign: campaignId, ...extra };
+    try {
+      appendFileSync(resolve(this.layout.portal, "audit.log"), `${JSON.stringify(line)}\n`, { mode: 0o600 });
+    } catch (e) {
+      this.#log(`audit: a line could not be written: ${e instanceof Error ? e.name : "error"}: ${actor} ${action} table ${n} ${campaignId}`);
+    }
+  }
+
+  // Runs fn after every operation on table n queued before it.
+  async #locked<T>(n: number, fn: () => Promise<T>): Promise<T> {
+    const before = this.#queues.get(n) ?? Promise.resolve();
+    let release!: () => void;
+    const done = new Promise<void>((r) => (release = r));
+    const mine = before.then(() => done);
+    this.#queues.set(n, mine);
+    await before;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.#queues.get(n) === mine) this.#queues.delete(n);
+    }
+  }
+}
+
+function busyMessage(n: number): string {
+  return `Table ${n} is held by a process the portal did not start. The admin can see the log; a restart of the portal frees it.`;
+}
+
+export function maxTables(keys: number, memoryMax: string | undefined, totalBytes: number): number {
+  const raw = memoryMax?.trim();
+  const bytes = raw && /^\d+$/.test(raw) ? Number(raw) : totalBytes;
+  return Math.max(0, Math.min(keys, Math.floor((bytes / MIB - PORTAL_MB) / TABLE_MB)));
+}

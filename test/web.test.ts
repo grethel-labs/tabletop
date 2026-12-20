@@ -59,8 +59,10 @@ function setup(o: Setup = {}) {
     dnd5e: { tag: "release-6.1.2", sha256: "x", size: 1 },
     ...o.cfg,
   };
-  const calls = { ldapSignIn: 0, load: [] as string[], unload: [] as string[], memberChanged: [] as string[] };
+  const calls = { ldapSignIn: 0, load: [] as string[], unload: [] as string[], memberChanged: [] as string[], deleteIfUnloaded: [] as string[] };
   const views: TableView[] = o.views ?? [{ n: 1, users: 0 }, { n: 2, users: 0 }];
+  // Campaigns the manager holds that views() does not show yet: a load in progress.
+  const held = new Set<string>();
   const tables: TableOps = {
     views: async () => views.map((v) => ({ ...v })),
     loaded: (n) => views.find((v) => v.n === n)?.campaignId,
@@ -75,6 +77,12 @@ function setup(o: Setup = {}) {
     },
     memberChanged: async (id) => {
       calls.memberChanged.push(id);
+    },
+    deleteIfUnloaded: async (id, remove) => {
+      calls.deleteIfUnloaded.push(id);
+      if (held.has(id) || views.some((v) => v.campaignId === id)) return false;
+      remove();
+      return true;
     },
   };
   const auth: AuthOps = {
@@ -91,7 +99,7 @@ function setup(o: Setup = {}) {
   const time = { now: START };
   const logs: string[] = [];
   const app = buildServer({ cfg, layout, campaigns, tables, auth, people, clock: () => time.now, log: (l) => logs.push(l) });
-  return { app, cfg, layout, campaigns, people, calls, views, time, logs };
+  return { app, cfg, layout, campaigns, people, calls, views, held, time, logs };
 }
 
 type Agent = { cookie: string; csrf: string };
@@ -700,6 +708,21 @@ test("the owner deletes a campaign: it moves to the trash", async () => {
   assert.equal(res.statusCode, 303);
   assert.equal(campaigns.get(id), undefined);
   assert.equal(readdirSync(layout.trash).length, 1);
+});
+
+test("the delete asks the table manager: a campaign it holds while loading is kept", async () => {
+  const { app, campaigns, calls, held } = setup();
+  const alice = await signIn(app, "alice");
+  const id = await newCampaign(app, alice, "Lost Mine");
+  held.add(id);
+  const res = await post(app, alice, `/campaigns/${id}/delete`);
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body, /Unload it first/);
+  assert.deepEqual(calls.deleteIfUnloaded, [id]);
+  assert.ok(campaigns.get(id));
+  held.delete(id);
+  assert.equal((await post(app, alice, `/campaigns/${id}/delete`)).statusCode, 303);
+  assert.equal(campaigns.get(id), undefined);
 });
 
 test("a loaded campaign cannot be deleted", async () => {

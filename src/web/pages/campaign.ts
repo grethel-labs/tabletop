@@ -199,10 +199,12 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
     const c = visible(web, s, req.params.id);
     if (!c) return hidden(web, reply, s);
     if (!canDelete(personOf(s), c)) return web.send(reply, 403, message("Refused", "Only the owner deletes a campaign.", viewer(s)));
-    if ((await web.tables.views()).some((t) => t.campaignId === c.id)) {
-      return web.send(reply, 409, message("Still loaded", "This campaign runs at a table. Unload it first.", viewer(s)));
-    }
-    web.campaigns.remove(c.id, new Date(web.clock()));
+    // Checked and removed under the tables' locks: a load under way finishes first, a later one
+    // finds the campaign gone. Another delete may have come first.
+    const removed = await web.tables.deleteIfUnloaded(c.id, () => {
+      if (web.campaigns.get(c.id)) web.campaigns.remove(c.id, new Date(web.clock()));
+    });
+    if (!removed) return web.send(reply, 409, message("Still loaded", "This campaign runs at a table. Unload it first.", viewer(s)));
     web.log(`campaign ${c.id}: deleted by ${s.uid}`);
     return reply.redirect("/", 303);
   });
