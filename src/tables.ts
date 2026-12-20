@@ -104,8 +104,9 @@ export class TableManager implements TableOps {
     );
   }
 
-  // The campaign running at table n; undefined while it is free or loading.
+  // The campaign running at table n; undefined while it is free, loading or unloading.
   loaded(n: number): string | undefined {
+    this.#reap(n);
     const hold = this.#holds.get(n);
     return hold?.ready ? hold.campaignId : undefined;
   }
@@ -118,6 +119,7 @@ export class TableManager implements TableOps {
   load(p: Person, campaignId: string, n: number): Promise<void> {
     return this.#locked(n, async () => {
       const table = this.#usable(n);
+      this.#reap(n);
       const current = this.#holds.get(n)?.campaignId;
       // A player connecting meanwhile counts; a world that does not answer counts as in use.
       const users = current === undefined ? 0 : await this.#users(n).catch(() => 1);
@@ -133,12 +135,16 @@ export class TableManager implements TableOps {
       const decision = canLoad(p, c, { n, campaignId: current, users }, elsewhere);
       if (!decision.ok) throw new TableRefused(REFUSALS[decision.reason]);
       this.#holds.set(n, { campaignId, ready: false });
+      let stopped = false;
       try {
         await table.stop();
+        stopped = true;
         await syncStopped(resolve(this.layout.campaigns, campaignId, "world"), campaignId, this.cfg.portalKey, this.#desired(c));
         await table.start(campaignId);
       } catch (e) {
         this.#holds.delete(n);
+        // The old world's players were dropped: that is on record even though the load failed.
+        if (stopped) this.#audit(p.uid, "load-failed", n, campaignId, current === undefined ? {} : { replaced: current });
         if (e instanceof Error && /a process answers on its socket/.test(e.message)) {
           this.#busy.add(n);
           throw new TableRefused(busyMessage(n));
@@ -154,20 +160,26 @@ export class TableManager implements TableOps {
   unload(p: Person, n: number): Promise<void> {
     return this.#locked(n, async () => {
       const table = this.#tables.get(n);
+      this.#reap(n);
       const current = this.#holds.get(n)?.campaignId;
       if (!table || current === undefined) return;
       const users = await this.#users(n).catch(() => 1);
       if (!canUnload(p, { n, campaignId: current, users }, this.campaigns.get(current))) {
         throw new TableRefused("Only a member of the loaded campaign can unload it, and only while nobody plays.");
       }
-      await table.stop();
-      this.#holds.delete(n);
+      // Not ready while it stops: the exit that follows is no crash.
+      this.#holds.set(n, { campaignId: current, ready: false });
+      try {
+        await table.stop();
+      } finally {
+        this.#holds.delete(n);
+      }
       this.#audit(p.uid, users > 0 ? "force-unload" : "unload", n, current);
     });
   }
 
   // A running world follows its campaign's members at once; a stopped one at its next load.
-  async memberChanged(campaignId: string, actor = "portal"): Promise<void> {
+  async memberChanged(campaignId: string, actor: string): Promise<void> {
     const n = [...this.#holds].find(([, h]) => h.campaignId === campaignId)?.[0];
     if (n === undefined) return;
     await this.#locked(n, async () => {
@@ -192,6 +204,7 @@ export class TableManager implements TableOps {
     const all = [...this.#tables.keys()].sort((a, b) => a - b);
     const under = (i: number): Promise<boolean> => {
       if (i < all.length) return this.#locked(all[i]!, () => under(i + 1));
+      for (const n of all) this.#reap(n);
       if ([...this.#holds.values()].some((h) => h.campaignId === campaignId)) return Promise.resolve(false);
       remove();
       return Promise.resolve(true);
@@ -205,6 +218,17 @@ export class TableManager implements TableOps {
     if (n > this.#max) throw new TableRefused(`Table ${n} cannot run: the portal has not enough memory for it.`);
     if (this.#busy.has(n)) throw new TableRefused(busyMessage(n));
     return table;
+  }
+
+  // A world that runs (ready) but whose process is gone exited without a stop: Foundry crashed.
+  // The table is free again, not busy; the next load cleans its socket, links and lock.
+  // Table does not tell the exit code or signal, so the line cannot name it.
+  #reap(n: number): void {
+    const hold = this.#holds.get(n);
+    if (!hold?.ready || this.#tables.get(n)!.pid !== undefined) return;
+    this.#holds.delete(n);
+    this.#log(`table ${n}: Foundry exited without a stop while ${hold.campaignId} ran; the table is free`);
+    this.#audit("foundry", "crashed", n, hold.campaignId);
   }
 
   async #users(n: number): Promise<number> {

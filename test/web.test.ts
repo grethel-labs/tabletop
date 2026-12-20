@@ -75,8 +75,8 @@ function setup(o: Setup = {}) {
       calls.unload.push(`${p.uid} ${n}`);
       delete views.find((v) => v.n === n)!.campaignId;
     },
-    memberChanged: async (id) => {
-      calls.memberChanged.push(id);
+    memberChanged: async (id, actor) => {
+      calls.memberChanged.push(`${id} ${actor}`);
     },
     deleteIfUnloaded: async (id, remove) => {
       calls.deleteIfUnloaded.push(id);
@@ -784,12 +784,54 @@ test("a game master adds and takes off members; taken off is 'removed'; outsider
   let res = await post(app, alice, `/campaigns/${id}`, { members: "1", "m.bob": "player", "m.carol": "gm", "m.admin": "gm" });
   assert.equal(res.statusCode, 303);
   assert.deepEqual(campaigns.get(id)!.members, { alice: "gm", bob: "player" });
-  assert.deepEqual(calls.memberChanged, [id]);
+  assert.deepEqual(calls.memberChanged, [`${id} alice`], "the edit is not told to the manager as alice's");
   res = await post(app, alice, `/campaigns/${id}`, { members: "1", "m.bob": "none" });
   assert.equal(res.statusCode, 303);
   assert.deepEqual(campaigns.get(id)!.members, { alice: "gm", bob: "removed" });
   assert.equal(calls.memberChanged.length, 2);
   assert.equal((await post(app, alice, `/campaigns/${id}`, { members: "1", "m.bob": "owner" })).statusCode, 400);
+});
+
+test("an owner who left stays removed through an edit that leaves them out", async () => {
+  const { app, campaigns } = setup({ auth: { ldapMembers: async () => [person("bob", "Bob B"), person("carol", "Carol C")] } });
+  const bob = await signIn(app, "bob");
+  const { id } = campaigns.create("Lost Mine", "alice");
+  campaigns.update(id, { members: { alice: "removed", bob: "gm" } });
+  const page = await get(app, bob, `/campaigns/${id}`);
+  assert.doesNotMatch(page.body, /name="m\.alice"/);
+  assert.equal((await post(app, bob, `/campaigns/${id}`, { members: "1", "m.carol": "player" })).statusCode, 303);
+  assert.equal(campaigns.get(id)!.members.carol, "player");
+  assert.equal(campaigns.get(id)!.members.alice, "removed");
+  assert.equal(campaigns.get(id)!.owner, "alice");
+});
+
+test("the owner cannot be made a player", async () => {
+  const { app, campaigns } = setup();
+  const bob = await signIn(app, "bob");
+  const { id } = campaigns.create("Lost Mine", "alice");
+  campaigns.update(id, { members: { alice: "gm", bob: "gm" } });
+  const res = await post(app, bob, `/campaigns/${id}`, { members: "1", "m.alice": "player" });
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body, /The owner is a game master or removed/);
+  assert.equal(campaigns.get(id)!.members.alice, "gm");
+  campaigns.update(id, { members: { alice: "removed", bob: "gm" } });
+  assert.equal((await post(app, bob, `/campaigns/${id}`, { members: "1", "m.alice": "player" })).statusCode, 400);
+  assert.equal(campaigns.get(id)!.members.alice, "removed");
+});
+
+test("a game master or the admin sets a returning owner back to game master", async () => {
+  const { app, campaigns, calls } = setup();
+  const bob = await signIn(app, "bob");
+  const { id } = campaigns.create("Lost Mine", "alice");
+  campaigns.update(id, { members: { alice: "removed", bob: "gm" } });
+  assert.match((await get(app, bob, `/campaigns/${id}`)).body, /name="m\.alice"/);
+  assert.equal((await post(app, bob, `/campaigns/${id}`, { members: "1", "m.alice": "gm" })).statusCode, 303);
+  assert.equal(campaigns.get(id)!.members.alice, "gm");
+  assert.deepEqual(calls.memberChanged, [`${id} bob`]);
+  campaigns.update(id, { members: { alice: "removed", bob: "gm" } });
+  const admin = await signInAdmin(app);
+  assert.equal((await post(app, admin, `/campaigns/${id}`, { members: "1", "m.alice": "gm" })).statusCode, 303);
+  assert.equal(campaigns.get(id)!.members.alice, "gm");
 });
 
 test("a removed member set back to player is a member again", async () => {

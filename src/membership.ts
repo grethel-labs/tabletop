@@ -67,11 +67,8 @@ export class Membership {
     const changed: string[] = [];
     const store = this.manager.campaigns;
     for (const c of store.list()) {
-      const left = Object.entries(c.members).filter(([uid, role]) => role !== "removed" && !inGroup.has(uid)).map(([uid]) => uid);
-      if (left.includes(c.owner)) {
-        this.#log(`membership: campaign ${c.id}: its owner ${c.owner} is not in the group any more; an owner stays game master`);
-      }
-      const removed = left.filter((uid) => uid !== c.owner);
+      // The owner too (R30): the owner field stays, the role becomes "removed".
+      const removed = Object.entries(c.members).filter(([uid, role]) => role !== "removed" && !inGroup.has(uid)).map(([uid]) => uid);
       if (removed.length === 0) continue;
       const members: Record<string, Role> = { ...c.members };
       for (const uid of removed) members[uid] = "removed";

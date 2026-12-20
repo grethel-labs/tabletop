@@ -1,7 +1,7 @@
 // The table manager: loads and unloads one at a time per table, on the fake Foundry.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -114,7 +114,7 @@ async function until(what: string, check: () => Promise<boolean> | boolean, ms =
   }
 }
 
-type AuditLine = { at: string; actor: string; action: string; table: number; campaign?: string; replaced?: string };
+type AuditLine = { at: string; actor: string; action: string; table: number; campaign?: string; replaced?: string; exit?: string };
 
 function audit(layout: Layout): AuditLine[] {
   const file = resolve(layout.portal, "audit.log");
@@ -321,7 +321,7 @@ test("memberChanged after a portal key rotation logs the refusal and changes not
     await m.load(alice, one, 1);
     const before = store.get(one);
     cfg.portalKey = "a-rotated-portal-key-for-the-test";
-    await m.memberChanged(one);
+    await m.memberChanged(one, "alice");
     assert.deepEqual(store.get(one), before);
     assert.ok(logs.some((l) => l.includes(one) && l.includes("JoinRefused")), logs.join("\n"));
     assert.ok(!logs.join("\n").includes(cfg.portalKey));
@@ -365,4 +365,83 @@ test("the admin force-unloads a table in use; the audit log names who, never a s
   for (const secret of [SECRETS.portalKey, SECRETS.adminPassword, SECRETS.foundryPassword, ...SECRETS.licenseKeys]) {
     assert.ok(!text.includes(secret), "the audit log or the log holds a secret");
   }
+});
+
+test("a delete racing a load onto a table that runs another campaign: whichever comes first wins", { timeout: 60_000 }, async () => {
+  const { store, manager } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm" });
+  const two = campaign(store, "Two", { alice: "gm" });
+  const three = campaign(store, "Three", { alice: "gm" });
+  try {
+    await m.load(alice, one, 1);
+    // Delete first: the load finds the campaign gone and the running world stays up.
+    const deleted = m.deleteIfUnloaded(two, () => store.remove(two, new Date()));
+    const loading = m.load(alice, two, 1);
+    assert.equal(await deleted, true);
+    await assert.rejects(loading, (e: unknown) => e instanceof TableRefused && e.message === "This campaign no longer exists.");
+    assert.equal(m.loaded(1), one);
+    assert.equal((await m.table(1)!.status()).world, one);
+
+    // Load first: it reads the running world's users before it holds the campaign; the delete waits.
+    const loadingThree = m.load(alice, three, 1);
+    let removed = false;
+    const deletedThree = m.deleteIfUnloaded(three, () => {
+      removed = true;
+      store.remove(three, new Date());
+    });
+    await loadingThree;
+    assert.equal(await deletedThree, false);
+    assert.equal(removed, false);
+    assert.ok(store.get(three));
+    assert.equal(m.loaded(1), three);
+  } finally {
+    await unloadAll(m);
+  }
+});
+
+test("a load that fails after the old world stopped leaves an audit line", { timeout: 60_000 }, async () => {
+  const { layout, store, manager } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm" });
+  const two = campaign(store, "Two", { alice: "gm" });
+  try {
+    await m.load(alice, one, 1);
+    // Table.start refuses without the dnd5e system.
+    rmSync(resolve(layout.shared.systems, "dnd5e/system.json"));
+    await assert.rejects(m.load(alice, two, 1), /dnd5e system is not installed/);
+    assert.equal(m.loaded(1), undefined);
+    assert.equal(m.table(1)!.pid, undefined);
+  } finally {
+    await unloadAll(m);
+  }
+  assert.deepEqual(
+    audit(layout).map((l) => [l.actor, l.action, l.table, l.campaign, l.replaced]),
+    [
+      ["alice", "load", 1, one, undefined],
+      ["alice", "load-failed", 1, two, one],
+    ],
+  );
+});
+
+test("a crashed Foundry frees its table: a game master loads another campaign there", { timeout: 60_000 }, async () => {
+  const { layout, store, manager } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm" });
+  const two = campaign(store, "Two", { alice: "gm", bob: "gm" });
+  try {
+    await m.load(alice, one, 1);
+    process.kill(m.table(1)!.pid!, "SIGKILL");
+    await until("the child gone", () => m.table(1)!.pid === undefined);
+    assert.equal(m.loaded(1), undefined);
+    assert.deepEqual((await m.views()).find((v) => v.n === 1), { n: 1, users: 0 });
+    await m.load(bob, two, 1);
+    assert.equal(m.loaded(1), two);
+    assert.equal((await m.table(1)!.status()).world, two);
+  } finally {
+    await unloadAll(m);
+  }
+  const crashed = audit(layout).filter((l) => l.action === "crashed");
+  assert.deepEqual(crashed.map((l) => [l.table, l.campaign]), [[1, one]]);
+  assert.equal(audit(layout).find((l) => l.action === "load" && l.campaign === two)?.replaced, undefined);
 });

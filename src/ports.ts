@@ -11,7 +11,8 @@ export interface TableOps {
   table(n: number): Table | undefined;
   load(p: Person, campaignId: string, n: number): Promise<void>;
   unload(p: Person, n: number): Promise<void>;
-  memberChanged(campaignId: string): Promise<void>;
+  // actor: who changed the members, for the audit line (a uid, or "directory").
+  memberChanged(campaignId: string, actor: string): Promise<void>;
   // Runs remove unless a table holds the campaign (loaded or loading); false when it does.
   deleteIfUnloaded(campaignId: string, remove: () => void): Promise<boolean>;
 }

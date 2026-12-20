@@ -153,6 +153,23 @@ test("a refresh after bob left the group blocks him in the loaded world within o
   }
 });
 
+test("an owner who left the group is removed like any member and blocked in the running world", { timeout: 60_000 }, async () => {
+  const { store, manager, membership } = setup({ group: async () => [person("bob", "Bob")] });
+  const one = campaign(store, { alice: "gm", bob: "gm" });
+  await manager.load(alice, one, 1);
+  const table = manager.table(1)!;
+  try {
+    assert.ok(await serverJoin(table, "alice", one, KEY));
+    await membership.refresh();
+    assert.deepEqual(store.get(one)!.members, { alice: "removed", bob: "gm" });
+    assert.equal(store.get(one)!.owner, "alice");
+    await assert.rejects(serverJoin(table, "alice", one, KEY), JoinRefused);
+    assert.ok(await serverJoin(table, "bob", one, KEY));
+  } finally {
+    await manager.unload(person("bob", "Bob"), 1);
+  }
+});
+
 test("a member who only ever signed in with OIDC and left the group is removed by the next refresh", async () => {
   const { store, membership } = setup({
     cfg: { oidc: OIDC, signIn: ["ldap", "oidc"] },

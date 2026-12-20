@@ -56,6 +56,15 @@ function visible(web: Web, s: Session, id: string): Campaign | undefined {
   return c && canSee(personOf(s), c) ? c : undefined;
 }
 
+// The owner is a game master, or removed once they left the group (R30). A removed owner who is
+// in the group again can be set back to game master; nobody makes the owner a player.
+function ownerRow(c: Campaign, offered: Set<string>, nameOf: (uid: string) => string): Html {
+  const who = html`${nameOf(c.owner)} <span class="muted">(${c.owner})</span>`;
+  if (c.members[c.owner] !== "removed") return html`<tr><td>${who}</td><td>Owner, game master</td></tr>`;
+  if (!offered.has(c.owner)) return html`<tr><td>${who}</td><td>Owner, removed (not in the group)</td></tr>`;
+  return html`<tr><td>${who}</td><td><select name="m.${c.owner}" aria-label="Role of the owner"><option value="none" selected>Owner, removed</option><option value="gm">Owner, game master</option></select></td></tr>`;
+}
+
 // Names come from the picker, then from people.json, then the uid itself.
 function membersSection(v: Viewer, c: Campaign, manage: boolean, found: Picks | undefined, known: Person[] | undefined): Html {
   const picks = found && "people" in found ? found.people : undefined;
@@ -73,7 +82,7 @@ function membersSection(v: Viewer, c: Campaign, manage: boolean, found: Picks | 
   };
   return html`<form method="post" action="/campaigns/${c.id}">${csrfField(v)}<input type="hidden" name="members" value="1">
 <table><tbody>
-<tr><td>${nameOf(c.owner)} <span class="muted">(${c.owner})</span></td><td>Owner, game master</td></tr>
+${ownerRow(c, offered, nameOf)}
 ${picks
   .filter((p) => p.uid !== c.owner)
   .map(
@@ -111,17 +120,18 @@ ${canDelete(p, c)
 }
 
 // The members the form asks for. Only offered people change; someone taken off becomes "removed"
-// (Foundry blocks them), never dropped. undefined: a value that is not a role.
-function membersFrom(web: Web, req: FastifyRequest, c: Campaign, picks: Person[]): Record<string, Role> | undefined {
+// (Foundry blocks them), never dropped. The owner is "gm" or "removed", never a player; a form
+// without the owner keeps their stored role. A string: why the form is refused.
+function membersFrom(web: Web, req: FastifyRequest, c: Campaign, picks: Person[]): Record<string, Role> | string {
   const next = new Map<string, Role>(Object.entries(c.members));
   for (const p of picks) {
-    if (p.uid === c.owner) continue;
     const want = web.field(req, `m.${p.uid}`);
     if (want === undefined) continue;
+    if (p.uid === c.owner && want === "player") return "The owner is a game master or removed, never a player.";
     if (want === "gm" || want === "player") next.set(p.uid, want);
     else if (want === "none") {
       if (next.has(p.uid)) next.set(p.uid, "removed");
-    } else return undefined;
+    } else return "A role is game master, player or not a member.";
   }
   return Object.fromEntries(next);
 }
@@ -173,8 +183,9 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
       if (!fresh) return hidden(web, reply, s);
       if (!canManage(personOf(s), fresh)) return web.send(reply, 403, message("Refused", "Only game masters change a campaign.", viewer(s)));
       current = fresh;
-      members = membersFrom(web, req, current, found.people);
-      if (!members) return web.send(reply, 400, message("Bad request", "A role is game master, player or not a member.", viewer(s)));
+      const asked = membersFrom(web, req, current, found.people);
+      if (typeof asked === "string") return web.send(reply, 400, message("Bad request", asked, viewer(s)));
+      members = asked;
     }
 
     // No await from here to the write: nothing can change the campaign in between.
@@ -184,7 +195,7 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
     if (changed) {
       web.log(`campaign ${c.id}: members changed by ${s.uid}`);
       try {
-        await web.tables.memberChanged(c.id);
+        await web.tables.memberChanged(c.id, s.uid);
       } catch (e) {
         // The saved list stands; the world follows it at the next load or refresh.
         web.log(`campaign ${c.id}: updating the running world failed: ${e instanceof Error ? e.name : "error"}`);

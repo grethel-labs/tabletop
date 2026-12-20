@@ -101,10 +101,14 @@ export class CampaignStore {
   update(id: string, patch: { title?: string; members?: Record<string, Role> }): Campaign {
     const current = this.get(id);
     if (!current) throw new Error(`no such campaign: ${id}`);
+    // The owner is a game master, or removed once they left the group (R30). A list without the
+    // owner keeps their stored role; "player" is never theirs.
+    const members = patch.members ?? current.members;
+    const ownerRole = Object.hasOwn(members, current.owner) ? members[current.owner] : current.members[current.owner];
     const next: Campaign = {
       ...current,
       title: patch.title ?? current.title,
-      members: { ...(patch.members ?? current.members), [current.owner]: "gm" },
+      members: { ...members, [current.owner]: ownerRole === "removed" ? "removed" : "gm" },
     };
     if (patch.title !== undefined) {
       const file = this.worldFile(id);
