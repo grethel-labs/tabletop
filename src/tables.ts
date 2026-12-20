@@ -35,6 +35,9 @@ export interface ManagerOptions {
   // One line per event; never a secret. Default: console.log.
   log?: (line: string) => void;
   clock?: () => number;
+  // Why table n cannot start now (the release, dnd5e or its license is not ready), written for
+  // the person; undefined when it can.
+  ready?: (n: number) => string | undefined;
 }
 
 function readMemoryMax(): string | undefined {
@@ -57,7 +60,10 @@ export class TableManager implements TableOps {
   // Tables a process the portal did not start still answers on; never started by this portal.
   readonly #busy = new Set<number>();
   readonly #queues = new Map<number, Promise<void>>();
+  // Starts read shared/ (their package copy); installs change it.
+  readonly #shared = new ReadWriteLock();
   readonly #max: number;
+  readonly #ready: (n: number) => string | undefined;
   readonly #names: (uid: string) => string | undefined;
   readonly #log: (line: string) => void;
   readonly #clock: () => number;
@@ -77,6 +83,7 @@ export class TableManager implements TableOps {
     this.#names = options.names ?? (() => undefined);
     this.#log = options.log ?? ((line) => console.log(line));
     this.#clock = options.clock ?? Date.now;
+    this.#ready = options.ready ?? (() => undefined);
   }
 
   // At portal start, before any load: removes what a crash left (sockets, links, Foundry's lock)
@@ -98,7 +105,10 @@ export class TableManager implements TableOps {
     return Promise.all(
       [...this.#tables.keys()].map(async (n): Promise<TableView> => {
         const campaignId = this.loaded(n);
-        if (campaignId === undefined) return { n, users: 0 };
+        if (campaignId === undefined) {
+          const blocked = this.#blocked(n);
+          return blocked ? { n, users: 0, blocked } : { n, users: 0 };
+        }
         return { n, campaignId, users: await this.#users(n).catch(() => 0) };
       }),
     );
@@ -119,6 +129,8 @@ export class TableManager implements TableOps {
   load(p: Person, campaignId: string, n: number): Promise<void> {
     return this.#locked(n, async () => {
       const table = this.#usable(n);
+      const notReady = this.#ready(n);
+      if (notReady !== undefined) throw new TableRefused(notReady);
       this.#reap(n);
       const current = this.#holds.get(n)?.campaignId;
       // A player connecting meanwhile counts; a world that does not answer counts as in use.
@@ -140,7 +152,7 @@ export class TableManager implements TableOps {
         await table.stop();
         stopped = true;
         await syncStopped(resolve(this.layout.campaigns, campaignId, "world"), campaignId, this.cfg.portalKey, this.#desired(c));
-        await table.start(campaignId);
+        await this.#shared.read(() => table.start(campaignId));
       } catch (e) {
         this.#holds.delete(n);
         // The old world's players were dropped: that is on record even though the load failed.
@@ -212,6 +224,29 @@ export class TableManager implements TableOps {
     return under(0);
   }
 
+  // Runs fn on table n alone, while no campaign holds it: for the license flow, which starts the
+  // table without a world (Task 7: one ensureLicense per table at a time, never while loaded).
+  withTable<T>(n: number, fn: (table: Table) => Promise<T>): Promise<T> {
+    return this.#locked(n, async () => {
+      const table = this.#usable(n);
+      this.#reap(n);
+      if (this.#holds.has(n)) throw new TableRefused(`Table ${n} is in use.`);
+      return this.#shared.read(() => fn(table));
+    });
+  }
+
+  // Runs fn while no table starts: installs into shared/ (modules, a release, dnd5e) must not
+  // change what a start's package copy reads (R16). Installs run one at a time.
+  installing<T>(fn: () => Promise<T>): Promise<T> {
+    return this.#shared.write(fn);
+  }
+
+  #blocked(n: number): TableView["blocked"] {
+    if (this.#busy.has(n)) return "busy";
+    if (n > this.#max) return "memory";
+    return this.#ready(n) === undefined ? undefined : "setup";
+  }
+
   #usable(n: number): Table {
     const table = this.#tables.get(n);
     if (!table) throw new TableRefused(`There is no table ${n}.`);
@@ -264,6 +299,51 @@ export class TableManager implements TableOps {
     } finally {
       release();
       if (this.#queues.get(n) === mine) this.#queues.delete(n);
+    }
+  }
+}
+
+// Many readers or one writer, first come first served: a waiting writer holds back readers that
+// come after it, so installs are not starved by a stream of starts.
+class ReadWriteLock {
+  #readers = 0;
+  #writing = false;
+  readonly #waiting: { write: boolean; go: () => void }[] = [];
+
+  read<T>(fn: () => Promise<T>): Promise<T> {
+    return this.#run(false, fn);
+  }
+
+  write<T>(fn: () => Promise<T>): Promise<T> {
+    return this.#run(true, fn);
+  }
+
+  async #run<T>(write: boolean, fn: () => Promise<T>): Promise<T> {
+    if (this.#waiting.length > 0 || !this.#free(write)) await new Promise<void>((go) => this.#waiting.push({ write, go }));
+    else this.#take(write);
+    try {
+      return await fn();
+    } finally {
+      if (write) this.#writing = false;
+      else this.#readers--;
+      this.#next();
+    }
+  }
+
+  #free(write: boolean): boolean {
+    return !this.#writing && (!write || this.#readers === 0);
+  }
+
+  #take(write: boolean): void {
+    if (write) this.#writing = true;
+    else this.#readers++;
+  }
+
+  #next(): void {
+    while (this.#waiting.length > 0 && this.#free(this.#waiting[0]!.write)) {
+      const { write, go } = this.#waiting.shift()!;
+      this.#take(write);
+      go();
     }
   }
 }

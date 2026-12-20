@@ -1,7 +1,10 @@
 import type { Campaign, Role } from "./campaigns.ts";
 
 export type Person = { uid: string; name: string; admin: boolean };
-export type TableView = { n: number; campaignId?: string; users: number };
+// blocked: why a free table cannot be loaded now. busy: a process the portal did not start holds
+// it; memory: it is beyond maxTables(); setup: the release, dnd5e or its license is not ready
+// (the admin page says which).
+export type TableView = { n: number; campaignId?: string; users: number; blocked?: "busy" | "memory" | "setup" };
 
 export type LoadDecision = { ok: true } | { ok: false; reason: "not-member" | "in-use" | "loaded-elsewhere" };
 

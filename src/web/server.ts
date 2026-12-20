@@ -7,12 +7,13 @@ import { admitOidc, oidcFinish, oidcStart } from "../auth/oidc.ts";
 import { RateLimit } from "../auth/ratelimit.ts";
 import type { CampaignStore } from "../campaigns.ts";
 import type { Config } from "../config.ts";
+import type { Brand } from "../brand.ts";
 import type { Layout } from "../layout.ts";
 import type { People } from "../people.ts";
-import { type AuthOps, type TableOps, TableRefused } from "../ports.ts";
+import { type AdminOps, type AuthOps, type TableOps, TableRefused } from "../ports.ts";
 import { attachProxy } from "../proxy.ts";
 import { viewer, type Web } from "./context.ts";
-import { type Html, message, SECURITY_HEADERS } from "./html.ts";
+import { type Html, message, SECURITY_HEADERS, withBrand } from "./html.ts";
 import { adminRoutes } from "./pages/admin.ts";
 import { campaignRoutes } from "./pages/campaign.ts";
 import { homeRoutes } from "./pages/home.ts";
@@ -29,6 +30,9 @@ export interface WebDeps {
   tables: TableOps;
   auth: AuthOps;
   people: People;
+  admin: AdminOps;
+  // The brand files read at start (readBrand); without them pages have no logo or favicon.
+  brand?: Brand;
   clock: () => number;
   // One line per event; never a secret, cookie, code or password. Default: console.log.
   log?: (line: string) => void;
@@ -45,8 +49,9 @@ function makeWeb(deps: WebDeps): Web {
     const v = (body as Record<string, unknown>)[name];
     return typeof v === "string" ? v : undefined;
   };
+  const brand = deps.brand ?? new Map();
   const send = (reply: FastifyReply, status: number, page: Html): FastifyReply =>
-    reply.code(status).headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(page.value);
+    reply.code(status).headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(withBrand(page.value, brand));
   const session = (req: FastifyRequest) => cookies.session(req.headers.cookie);
   const log = deps.log ?? ((line: string) => console.log(line));
   return {
@@ -55,6 +60,7 @@ function makeWeb(deps: WebDeps): Web {
     tables: deps.tables,
     auth: deps.auth,
     people: deps.people,
+    admin: deps.admin,
     clock: deps.clock,
     log,
     cookies,
@@ -107,6 +113,12 @@ export function buildServer(deps: WebDeps): FastifyInstance {
   app.get("/style.css", async (_req, reply) =>
     reply.type("text/css; charset=utf-8").header("cache-control", "public, max-age=3600").send(CSS),
   );
+  const brand = deps.brand ?? new Map();
+  app.get<{ Params: { name: string } }>("/brand/:name", async (req, reply) => {
+    const file = brand.get(req.params.name);
+    if (!file) return web.send(reply, 404, message("Not found", "There is nothing here."));
+    return reply.code(200).headers(SECURITY_HEADERS).header("cache-control", "public, max-age=86400").type(file.type).send(file.body);
+  });
 
   signinRoutes(app, web);
   homeRoutes(app, web);

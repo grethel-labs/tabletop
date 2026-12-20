@@ -5,14 +5,20 @@ import type { RateLimit } from "../auth/ratelimit.ts";
 import type { CampaignStore } from "../campaigns.ts";
 import type { Config } from "../config.ts";
 import type { People } from "../people.ts";
-import type { AuthOps, TableOps } from "../ports.ts";
-import type { Person } from "../rules.ts";
+import type { AdminOps, AuthOps, TableOps } from "../ports.ts";
+import type { Person, TableView } from "../rules.ts";
 import type { Html, Viewer } from "./html.ts";
 import type { Cookies, Session } from "./session.ts";
 
 export const DIRECTORY_DOWN = "The directory cannot be reached; try again later.";
 export const PEOPLE_UNREADABLE = "The list of people who signed in cannot be read; the admin can see the log.";
 export const ROLE_NAMES: Record<string, string> = { gm: "Game master", player: "Player" };
+// Why a free table cannot be loaded, as the pages say it.
+export const BLOCKED: Record<NonNullable<TableView["blocked"]>, string> = {
+  busy: "Held by a process the portal did not start",
+  memory: "Not enough memory",
+  setup: "Not ready yet",
+};
 
 export interface Web {
   cfg: Config;
@@ -20,6 +26,7 @@ export interface Web {
   tables: TableOps;
   auth: AuthOps;
   people: People;
+  admin: AdminOps;
   clock: () => number;
   log: (line: string) => void;
   cookies: Cookies;

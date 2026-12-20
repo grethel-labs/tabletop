@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { LdapUnavailable } from "../src/auth/ldap.ts";
 import { OidcRefused, OidcUnavailable } from "../src/auth/oidc.ts";
@@ -12,8 +13,9 @@ import { CampaignStore } from "../src/campaigns.ts";
 import type { Config } from "../src/config.ts";
 import { ensureLayout } from "../src/layout.ts";
 import { People } from "../src/people.ts";
-import type { AuthOps, TableOps } from "../src/ports.ts";
+import type { AdminOps, AuthOps, TableOps } from "../src/ports.ts";
 import type { Person, TableView } from "../src/rules.ts";
+import { type Brand, BRAND_DIR, readBrand } from "../src/brand.ts";
 import { buildServer } from "../src/web/server.ts";
 
 const FORM = "application/x-www-form-urlencoded";
@@ -30,10 +32,27 @@ const unstubbed = (name: string) => async (): Promise<never> => {
   throw new Error(`${name} is not stubbed`);
 };
 
+// The admin side (release, licenses, installs) is not part of these tests.
+const adminOps: AdminOps = {
+  status: () => ({ version: "14.371", release: { state: "ok" }, dnd5e: { state: "ok" }, tables: [], modules: [] }),
+  eula: () => undefined,
+  acceptEula: () => undefined,
+  installModule: async () => {
+    throw new Error("installModule is not stubbed");
+  },
+  uploadRelease: async () => {
+    throw new Error("uploadRelease is not stubbed");
+  },
+  uploads: () => tmpdir(),
+  log: () => [],
+  tableLog: () => [],
+};
+
 interface Setup {
   cfg?: Partial<Config>;
   auth?: Partial<AuthOps>;
   views?: TableView[];
+  brand?: Brand;
 }
 
 function setup(o: Setup = {}) {
@@ -98,7 +117,7 @@ function setup(o: Setup = {}) {
   };
   const time = { now: START };
   const logs: string[] = [];
-  const app = buildServer({ cfg, layout, campaigns, tables, auth, people, clock: () => time.now, log: (l) => logs.push(l) });
+  const app = buildServer({ cfg, layout, campaigns, tables, auth, people, admin: adminOps, brand: o.brand ?? readBrand(), clock: () => time.now, log: (l) => logs.push(l) });
   return { app, cfg, layout, campaigns, people, calls, views, held, time, logs };
 }
 
@@ -997,4 +1016,107 @@ test("People keeps the people who signed in, newest name wins, reserved uids nev
   assert.equal(again.name("admin"), undefined);
   const saved = JSON.parse(readFileSync(resolve(layout.portal, "people.json"), "utf8"));
   assert.equal(saved.bob.seen, new Date(START + 1000).toISOString());
+});
+
+// --- brand
+
+const BRAND_FILES: [string, RegExp][] = [
+  ["icon.svg", /^image\/svg\+xml/],
+  ["icon-512.png", /^image\/png$/],
+  ["logo-light.svg", /^image\/svg\+xml/],
+  ["logo-dark.svg", /^image\/svg\+xml/],
+];
+
+test("the brand files are served with their type, a day's caching and the security headers, without a session", async () => {
+  const { app } = setup();
+  for (const [name, type] of BRAND_FILES) {
+    const res = await get(app, undefined, `/brand/${name}`);
+    assert.equal(res.statusCode, 200, name);
+    assert.match(String(res.headers["content-type"]), type, name);
+    assert.equal(res.headers["cache-control"], "public, max-age=86400", name);
+    assert.match(String(res.headers["content-security-policy"]), /default-src 'none'/, name);
+    assert.equal(res.headers["x-content-type-options"], "nosniff", name);
+    assert.equal(res.headers["set-cookie"], undefined, name);
+    assert.deepEqual(res.rawPayload, readFileSync(resolve(import.meta.dirname, "../assets/brand", name)), name);
+  }
+  assert.equal((await get(app, undefined, "/brand/banner.svg")).statusCode, 404);
+  assert.equal((await get(app, undefined, "/brand/..%2fpackage.json")).statusCode, 404);
+});
+
+test("every page carries the favicon, the touch icon and the logo for light and dark", async () => {
+  const { app } = setup();
+  const alice = await signIn(app, "alice");
+  for (const [who, url] of [[undefined, "/signin"], [alice, "/"], [alice, "/nothing-here"]] as const) {
+    const body = (await get(app, who, url)).body;
+    assert.match(body, /<link rel="icon" type="image\/svg\+xml" href="\/brand\/icon.svg">/, url);
+    assert.match(body, /<link rel="apple-touch-icon" href="\/brand\/icon-512.png">/, url);
+    assert.match(
+      body,
+      /<picture><source media="\(prefers-color-scheme: dark\)" srcset="\/brand\/logo-dark.svg"><img src="\/brand\/logo-light.svg" alt="tabletop by Grethel Labs"><\/picture>/,
+      url,
+    );
+  }
+});
+
+test("the brand is read from the package root, not the working directory", () => {
+  assert.equal(resolve(fileURLToPath(BRAND_DIR)), resolve(import.meta.dirname, "../assets/brand"));
+  const cwd = process.cwd();
+  process.chdir(tmpdir());
+  try {
+    const logs: string[] = [];
+    const brand = readBrand(undefined, (l) => logs.push(l));
+    assert.deepEqual([...brand.keys()].sort(), BRAND_FILES.map(([n]) => n).sort());
+    assert.deepEqual(logs, []);
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
+test("without the brand folder pages have no logo or favicon, after one log line", async () => {
+  const logs: string[] = [];
+  const brand = readBrand(resolve(mkdtempSync(resolve(tmpdir(), "brand-")), "missing"), (l) => logs.push(l));
+  assert.equal(brand.size, 0);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!, /^brand: /);
+  const { app } = setup({ brand });
+  const page = (await get(app, undefined, "/signin")).body;
+  assert.doesNotMatch(page, /\/brand\//);
+  assert.match(page, /<strong>Tabletop<\/strong>/);
+  assert.equal((await get(app, undefined, "/brand/icon.svg")).statusCode, 404);
+});
+
+test("a missing logo-dark leaves the light logo alone; one log line names the file", async () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "brand-"));
+  for (const name of ["icon.svg", "icon-512.png", "logo-light.svg"]) {
+    writeFileSync(resolve(dir, name), readFileSync(resolve(import.meta.dirname, "../assets/brand", name)));
+  }
+  const logs: string[] = [];
+  const brand = readBrand(dir, (l) => logs.push(l));
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!, /logo-dark\.svg/);
+  const { app } = setup({ brand });
+  const page = (await get(app, undefined, "/signin")).body;
+  assert.match(page, /<picture><img src="\/brand\/logo-light.svg" alt="tabletop by Grethel Labs"><\/picture>/);
+  assert.doesNotMatch(page, /logo-dark/);
+});
+
+// --- tables that cannot be loaded
+
+test("the home page shows busy, over-memory and not-set-up tables and offers none of them for a load", async () => {
+  const { app } = setup({
+    views: [
+      { n: 1, users: 0 },
+      { n: 2, users: 0, blocked: "busy" },
+      { n: 3, users: 0, blocked: "memory" },
+      { n: 4, users: 0, blocked: "setup" },
+    ],
+  });
+  const alice = await signIn(app, "alice");
+  await newCampaign(app, alice, "Lost Mine");
+  const body = (await get(app, alice, "/")).body;
+  assert.match(body, /<td>Table 2<\/td><td><span class="muted">Held by a process the portal did not start<\/span><\/td>/);
+  assert.match(body, /<td>Table 3<\/td><td><span class="muted">Not enough memory<\/span><\/td>/);
+  assert.match(body, /<td>Table 4<\/td><td><span class="muted">Not ready yet<\/span><\/td>/);
+  const options = [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]);
+  assert.deepEqual(options, ["1"]);
 });

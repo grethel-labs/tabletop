@@ -470,3 +470,89 @@ test("a normal unload is no crash, also while the proxy asks loaded() during the
     ["load", "unload"],
   );
 });
+
+test("views mark a busy table, one beyond memory and one not set up; a load there gives the reason", { timeout: 60_000 }, async () => {
+  const { store, manager } = setup();
+  const one = campaign(store, "One", { alice: "gm" });
+  const two = campaign(store, "Two", { alice: "gm" });
+  const first = manager();
+  await first.load(alice, one, 1);
+  let why: string | undefined = "Table 2 has no signed license yet.";
+  const second = manager({ memoryMax: () => `${2560 * 2 ** 20}\n`, ready: (n) => (n === 2 ? why : undefined) });
+  try {
+    await second.prepare();
+    assert.deepEqual(await second.views(), [
+      { n: 1, users: 0, blocked: "busy" },
+      { n: 2, users: 0, blocked: "setup" },
+      { n: 3, users: 0, blocked: "memory" },
+    ]);
+    await assert.rejects(second.load(alice, two, 2), refused(/^Table 2 has no signed license yet\.$/));
+    assert.equal(second.table(2)!.pid, undefined);
+    why = undefined;
+    await second.load(alice, two, 2);
+    assert.deepEqual((await second.views())[1], { n: 2, campaignId: two, users: 0 });
+  } finally {
+    await unloadAll(second);
+    await unloadAll(first);
+  }
+});
+
+test("withTable runs alone on a free table and refuses one that holds a campaign", { timeout: 60_000 }, async () => {
+  const { store, manager } = setup();
+  const m = manager({ memoryMax: () => `${2560 * 2 ** 20}\n` });
+  const one = campaign(store, "One", { alice: "gm" });
+  try {
+    const running = await m.withTable(1, async (t) => {
+      await t.start();
+      const st = await t.status();
+      await t.stop();
+      return st.running;
+    });
+    assert.equal(running, true);
+    await assert.rejects(m.withTable(3, async () => undefined), refused(/not enough memory/));
+    await m.load(alice, one, 1);
+    await assert.rejects(m.withTable(1, async () => undefined), refused(/^Table 1 is in use\.$/));
+    await m.unload(alice, 1);
+    // A load waits for withTable to finish.
+    const order: string[] = [];
+    const held = m.withTable(1, async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      order.push("withTable");
+    });
+    const loading = m.load(alice, one, 1).then(() => order.push("load"));
+    await Promise.all([held, loading]);
+    assert.deepEqual(order, ["withTable", "load"]);
+  } finally {
+    await unloadAll(m);
+  }
+});
+
+test("installs into shared/ wait for a table's start, and a start waits for an install (R16)", { timeout: 60_000 }, async () => {
+  const { store, manager } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm" });
+  const two = campaign(store, "Two", { alice: "gm" });
+  try {
+    const loading = m.load(alice, one, 1);
+    await until("the start under way", () => m.table(1)!.pid !== undefined);
+    const world = await m.installing(async () => (await m.table(1)!.status().catch(() => undefined))?.world);
+    assert.equal(world, one, "the install ran while table 1 was starting");
+    await loading;
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const order: string[] = [];
+    const installing = m.installing(async () => {
+      await gate;
+      order.push("install");
+    });
+    const loadingTwo = m.load(alice, two, 2).then(() => order.push("load"));
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(m.table(2)!.pid, undefined, "table 2 started during an install");
+    release();
+    await Promise.all([installing, loadingTwo]);
+    assert.deepEqual(order, ["install", "load"]);
+  } finally {
+    await unloadAll(m);
+  }
+});
