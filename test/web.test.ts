@@ -1063,6 +1063,24 @@ test("the stylesheet needs no session", async () => {
   assert.match(String(res.headers["content-type"]), /^text\/css/);
 });
 
+test("every pattern the stylesheet names is served same-origin as SVG, without a session; others are 404", async () => {
+  const { app } = setup();
+  const css = (await get(app, undefined, "/style.css")).body;
+  const named = [...css.matchAll(/url\((\/pattern-[a-z]+\.svg)\)/g)].map((m) => m[1]!);
+  assert.deepEqual([...new Set(named)].sort(), ["/pattern-band.svg", "/pattern-corner.svg", "/pattern-knot.svg", "/pattern-seal.svg", "/pattern-vignette.svg"]);
+  assert.doesNotMatch(css, /url\((?!\/pattern-)/, "the stylesheet loads something else");
+  for (const path of named) {
+    const res = await get(app, undefined, path);
+    assert.equal(res.statusCode, 200, path);
+    assert.equal(res.headers["content-type"], "image/svg+xml", path);
+    assert.match(String(res.headers["content-security-policy"]), /default-src 'none'/, path);
+    assert.match(res.body, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/, path);
+  }
+  for (const path of ["/pattern-nope.svg", "/pattern-seal.svgz", "/pattern-SEAL.svg", "/pattern-constructor.svg", "/pattern-.svg"]) {
+    assert.equal((await get(app, undefined, path)).statusCode, 404, path);
+  }
+});
+
 // --- people.json
 
 test("People keeps the people who signed in, newest name wins, reserved uids never", () => {
@@ -1178,9 +1196,9 @@ test("the home page shows busy, over-memory and not-set-up tables and offers non
   const alice = await signIn(app, "alice");
   await newCampaign(app, alice, "Lost Mine");
   const body = (await get(app, alice, "/")).body;
-  assert.match(body, /<td>Table 2<\/td><td><span class="muted">Held by a process the portal did not start<\/span><\/td>/);
-  assert.match(body, /<td>Table 3<\/td><td><span class="muted">Not enough memory<\/span><\/td>/);
-  assert.match(body, /<td>Table 4<\/td><td><span class="muted">Not ready yet<\/span><\/td>/);
+  assert.match(body, /<td>Table 2<\/td><td><span class="badge warn">Held by a process the portal did not start<\/span><\/td>/);
+  assert.match(body, /<td>Table 3<\/td><td><span class="badge warn">Not enough memory<\/span><\/td>/);
+  assert.match(body, /<td>Table 4<\/td><td><span class="badge warn">Not ready yet<\/span><\/td>/);
   const options = [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]);
   assert.deepEqual(options, ["1"]);
 });
@@ -1196,8 +1214,8 @@ test("the home page shows tables that are loading or stopping and offers neither
   const alice = await signIn(app, "alice");
   await newCampaign(app, alice, "Lost Mine");
   const body = (await get(app, alice, "/")).body;
-  assert.match(body, /<td>Table 2<\/td><td><span class="muted">Loading a campaign<\/span><\/td>/);
-  assert.match(body, /<td>Table 3<\/td><td><span class="muted">Unloading<\/span><\/td>/);
+  assert.match(body, /<td>Table 2<\/td><td><span class="badge warn">Loading a campaign<\/span><\/td>/);
+  assert.match(body, /<td>Table 3<\/td><td><span class="badge warn">Unloading<\/span><\/td>/);
   const options = [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]);
   assert.deepEqual(options, ["1"]);
 });
@@ -1251,6 +1269,6 @@ test("a new admin password ends the admin's sessions; people's sessions stay", a
 test("home shows the table notice the proxy sends a refused browser to; unknown notices show nothing", async () => {
   const { app } = setup();
   const alice = await signIn(app, "alice");
-  assert.match((await get(app, alice, "/?notice=table")).body, /<p class="notice">The table was unloaded or you are not let in; join again from here\.<\/p>/);
+  assert.match((await get(app, alice, "/?notice=table")).body, /<p class="notice info">The table was unloaded or you are not let in; join again from here\.<\/p>/);
   assert.doesNotMatch((await get(app, alice, "/?notice=%3Cb%3E")).body, /class="notice"/);
 });

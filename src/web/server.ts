@@ -20,6 +20,7 @@ import { homeRoutes } from "./pages/home.ts";
 import { joinRoutes } from "./pages/join.ts";
 import { signinRoutes } from "./pages/signin.ts";
 import { Cookies, sameToken, type Session } from "./session.ts";
+import { PATTERNS } from "./patterns.ts";
 import { CSS } from "./style.ts";
 import { trustOf } from "./trust.ts";
 
@@ -140,6 +141,13 @@ export function buildServer(deps: WebDeps): FastifyInstance {
   app.get("/style.css", async (_req, reply) =>
     reply.type("text/css; charset=utf-8").header("cache-control", "public, max-age=3600").send(CSS),
   );
+  // The ornament (src/web/patterns.ts), built once; the stylesheet uses the files as masks.
+  app.get<{ Params: { name: string } }>("/pattern-:name", async (req, reply) => {
+    const m = /^([a-z]+)\.svg$/.exec(req.params.name);
+    const body = m && Object.hasOwn(PATTERNS, m[1]!) ? PATTERNS[m[1]!] : undefined;
+    if (!body) return web.send(reply, 404, message("Not found", "There is nothing here."));
+    return reply.code(200).headers(SECURITY_HEADERS).header("cache-control", "public, max-age=86400").type("image/svg+xml").send(body);
+  });
   const brand = deps.brand ?? new Map();
   app.get<{ Params: { name: string } }>("/brand/:name", async (req, reply) => {
     const file = brand.get(req.params.name);

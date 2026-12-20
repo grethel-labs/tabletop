@@ -92,7 +92,7 @@ ${picks
     )}</select></td></tr>`,
   )}
 </tbody></table>
-<button>Save members</button></form>
+<button class="primary">Save members</button></form>
 ${gone.length > 0
   ? html`<p class="muted">Not in the group any more (blocked at the next membership refresh): ${gone.map(([uid], i) => html`${i > 0 ? ", " : ""}${nameOf(uid)}`)}</p>`
   : ""}`;
@@ -106,16 +106,20 @@ async function campaignPage(web: Web, s: Session, c: Campaign): Promise<Html> {
   const found = manage ? await pickable(web, c.id, known) : undefined;
   const body = html`<h1>${c.title}</h1>
 ${manage
-  ? html`<form method="post" action="/campaigns/${c.id}">${csrfField(v)}
+  ? html`<section class="card"><form method="post" action="/campaigns/${c.id}" class="row">${csrfField(v)}
 <label>Title <input name="title" value="${c.title}" maxlength="${MAX_TITLE}" required></label>
-<button>Save title</button></form>`
+<button class="primary">Save title</button></form></section>`
   : ""}
+<section class="card">
 <h2>Members</h2>
 ${membersSection(v, c, manage, found, known)}
+</section>
 ${canDelete(p, c)
-  ? html`<h2>Delete</h2>
+  ? html`<section class="card">
+<h2>Delete</h2>
 <form method="post" action="/campaigns/${c.id}/delete" onsubmit="${CONFIRM_DELETE}">${csrfField(v)}
-<button class="danger">Delete this campaign</button></form>`
+<button class="danger">Delete this campaign</button></form>
+</section>`
   : ""}`;
   return document(c.title, body, v);
 }

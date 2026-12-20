@@ -4,35 +4,36 @@ import { adminSignIn } from "../../auth/admin.ts";
 import { LdapUnavailable } from "../../auth/ldap.ts";
 import { OidcRefused, OidcUnavailable } from "../../auth/oidc.ts";
 import type { Person } from "../../rules.ts";
-import { document, html, type Html } from "../html.ts";
+import { document, html, type Html, raw } from "../html.ts";
 import { DIRECTORY_DOWN, noticeOf, type Web } from "../context.ts";
 import { newToken, sameToken } from "../session.ts";
 
 const PROVIDER_DOWN = "The sign-in provider cannot be reached; try again later.";
 const MAX_UID = 256;
 
-function page(web: Web, csrf: string, notice?: string): Html {
+// A notice on a 200 page informs (?notice=); on a refusal it warns.
+function page(web: Web, csrf: string, notice?: string, info = false): Html {
   const { cfg } = web;
   const ldap = cfg.ldap
     ? html`<form method="post" action="/signin/ldap">
   <input type="hidden" name="csrf" value="${csrf}">
   <label>User name <input name="uid" autocomplete="username" required></label>
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-  <button>Sign in</button>
+  <button class="primary">Sign in</button>
 </form>`
     : "";
   const oidc = cfg.oidc ? html`<p><a href="/signin/oidc">Sign in with your fleet account</a></p>` : "";
   const adminForm = html`<form method="post" action="/signin/admin">
   <input type="hidden" name="csrf" value="${csrf}">
   <label>Admin password <input name="password" type="password" autocomplete="current-password" required></label>
-  <button>Sign in as admin</button>
+  <button${cfg.ldap || cfg.oidc ? "" : raw(' class="primary"')}>Sign in as admin</button>
 </form>`;
   const admin = cfg.ldap || cfg.oidc ? html`<details><summary>Emergency admin</summary>${adminForm}</details>` : adminForm;
   return document(
     "Sign in",
-    html`<h1>Sign in</h1>
-${notice ? html`<p class="notice">${notice}</p>` : ""}
-${ldap}${oidc}${admin}`,
+    html`<div class="stage"><section class="card auth"><h1>Sign in</h1>
+${notice ? html`<p class="notice${info ? " info" : ""}">${notice}</p>` : ""}
+${ldap}${oidc}${admin}</section></div>`,
   );
 }
 
@@ -40,7 +41,7 @@ ${ldap}${oidc}${admin}`,
 function show(web: Web, req: FastifyRequest, reply: FastifyReply, status: number, notice?: string): FastifyReply {
   const csrf = web.cookies.signInForm(req.headers.cookie)?.csrf ?? newToken();
   reply.header("set-cookie", web.cookies.issueSignInForm(csrf));
-  return web.send(reply, status, page(web, csrf, notice));
+  return web.send(reply, status, page(web, csrf, notice, status < 400));
 }
 
 function formOk(web: Web, req: FastifyRequest): boolean {
