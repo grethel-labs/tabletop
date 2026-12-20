@@ -95,7 +95,8 @@ export function adminRoutes(app: FastifyInstance, web: Web): void {
       const license = setup
         ? html`${LICENSE[setup.license]}${setup.signing ? " (under way)" : ""}${setup.error ? html`<br><span class="muted">${setup.error}</span>` : ""}`
         : "";
-      const what = t.campaignId ? (title.get(t.campaignId) ?? t.campaignId) : html`<span class="muted">${t.blocked ? BLOCKED[t.blocked] : "Free"}</span>`;
+      const name = t.campaignId ? (title.get(t.campaignId) ?? t.campaignId) : html`<span class="muted">${t.blocked ? BLOCKED[t.blocked] : "Free"}</span>`;
+      const what = setup?.warning ? html`${name}<br><span class="notice">${setup.warning}</span>` : name;
       const unload = t.campaignId
         ? html`<form method="post" action="/admin/tables/${t.n}/unload" class="inline">${csrfField(v)}<button class="danger">Unload</button></form>`
         : "";

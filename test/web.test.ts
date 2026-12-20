@@ -17,6 +17,7 @@ import type { AdminOps, AuthOps, TableOps } from "../src/ports.ts";
 import type { Person, TableView } from "../src/rules.ts";
 import { type Brand, BRAND_DIR, readBrand } from "../src/brand.ts";
 import { buildServer } from "../src/web/server.ts";
+import { Cookies } from "../src/web/session.ts";
 
 const FORM = "application/x-www-form-urlencoded";
 const ADMIN_PASSWORD = "admin-password-for-tests";
@@ -104,6 +105,11 @@ function setup(o: Setup = {}) {
       remove();
       return true;
     },
+    join: async () => {
+      throw new Error("join is not stubbed");
+    },
+    playerOf: () => undefined,
+    watch: () => undefined,
   };
   const auth: AuthOps = {
     ldapSignIn: async (_cfg, _group, uid, password) => {
@@ -111,6 +117,7 @@ function setup(o: Setup = {}) {
       return GROUP.find((p) => p.uid === uid && password === `pw-${uid}`) ?? null;
     },
     ldapMembers: async () => [...GROUP, person("admin", "Directory admin")],
+    ldapIsMember: async (_cfg, _group, uid) => GROUP.some((p) => p.uid === uid),
     oidcStart: unstubbed("oidcStart"),
     oidcFinish: unstubbed("oidcFinish"),
     admitOidc: unstubbed("admitOidc"),
@@ -932,6 +939,59 @@ test("the emergency admin cannot create a campaign", async () => {
   assert.doesNotMatch((await get(app, admin, "/")).body, /action="\/campaigns"/);
   assert.equal((await post(app, admin, "/campaigns", { title: "Admin's" })).statusCode, 403);
   assert.deepEqual(campaigns.list(), []);
+});
+
+test("a new campaign needs the person in the group now: the directory is asked; down gives 503, outside 403", async () => {
+  const asked: string[] = [];
+  let answer: boolean | "down" = false;
+  const { app, campaigns } = setup({
+    auth: {
+      ldapIsMember: async (_cfg, _group, uid) => {
+        asked.push(uid);
+        if (answer === "down") throw new LdapUnavailable("the directory failed: ConnectionError");
+        return answer;
+      },
+    },
+  });
+  const alice = await signIn(app, "alice");
+  const out = await post(app, alice, "/campaigns", { title: "Not hers" });
+  assert.equal(out.statusCode, 403);
+  assert.match(out.body, /no longer a member of the group/);
+  answer = "down";
+  const down = await post(app, alice, "/campaigns", { title: "Not now" });
+  assert.equal(down.statusCode, 503);
+  assert.match(down.body, /The directory cannot be reached; try again later\./);
+  assert.deepEqual(campaigns.list(), []);
+  answer = true;
+  assert.equal((await post(app, alice, "/campaigns", { title: "Hers" })).statusCode, 303);
+  assert.deepEqual(asked, ["alice", "alice", "alice"]);
+  assert.equal(campaigns.list().length, 1);
+});
+
+test("without a Directory a new campaign asks no directory", async () => {
+  const { app, campaigns } = setup({ cfg: { ldap: undefined, ldapSource: undefined, signIn: [] }, auth: { ldapIsMember: unstubbed("ldapIsMember") } });
+  // A person's session as an OIDC sign-in would issue it.
+  const cookies = new Cookies(PORTAL_KEY, false, () => START);
+  const cookie = cookies.issueSession(person("alice", "Alice A")).split(";")[0]!;
+  const res = await post(app, { cookie, csrf: cookies.session(cookie)!.csrf }, "/campaigns", { title: "Hers" });
+  assert.equal(res.statusCode, 303, res.body);
+  assert.equal(campaigns.list().length, 1);
+});
+
+test("sign-in and sign-out clear Foundry's session on every table's path", async () => {
+  const { app } = setup({ cfg: { licenseKeys: ["KEY1", "KEY2"] } });
+  const res = await postSignIn(app, "/signin/ldap", { uid: "alice", password: "pw-alice" });
+  const cleared = (r: LightMyRequestResponse) => setCookies(r).filter((l) => l.startsWith("session="));
+  assert.deepEqual(cleared(res), [
+    "session=; Path=/play/1/; Max-Age=0; HttpOnly; SameSite=Strict",
+    "session=; Path=/play/2/; Max-Age=0; HttpOnly; SameSite=Strict",
+  ]);
+  const alice = await agentFrom(app, res);
+  const out = await post(app, alice, "/signout");
+  assert.equal(out.statusCode, 303);
+  assert.deepEqual(cleared(out), cleared(res));
+  const stale = await app.inject({ method: "POST", url: "/signout", headers: { "content-type": FORM }, payload: "" });
+  assert.deepEqual(cleared(stale), cleared(res));
 });
 
 test("a player cannot change a campaign", async () => {

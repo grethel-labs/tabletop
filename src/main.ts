@@ -4,7 +4,7 @@
 // table, then exits 0.
 // Exit codes: 2 for an invalid configuration (the message names the setting, never its value),
 // 1 for any other failure to start or to stop.
-import { Admin, PortalLog } from "./admin.ts";
+import { Admin, controlStatus, PortalLog } from "./admin.ts";
 import { ldapMembers } from "./auth/ldap.ts";
 import { oidcWarnings } from "./auth/oidc.ts";
 import { BRAND_DIR, readBrand } from "./brand.ts";
@@ -60,7 +60,7 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<Running> {
   admin = new Admin({ cfg, layout, manager, membership, log: portalLog });
   admin.removeStaleUploads();
 
-  const app = buildServer({ cfg, layout, campaigns, tables: manager, auth: directoryAuth, people, admin, brand, clock: Date.now, log });
+  const app = buildServer({ cfg, layout, campaigns, tables: manager, auth: directoryAuth, people, admin, members: membership, brand, clock: Date.now, log });
   await app.listen({ host: "0.0.0.0", port: cfg.port });
   log(`listening on :${cfg.port}`);
 
@@ -71,19 +71,7 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<Running> {
         throw new ControlError(e instanceof Error ? e.message : "the tables did not stop");
       });
     }
-    const st = admin.status();
-    const views = await manager.views();
-    return {
-      tables: views.map((v) => ({
-        n: v.n,
-        campaign: v.campaignId ?? null,
-        state: v.campaignId !== undefined ? "running" : (v.blocked ?? "free"),
-        license: st.tables.find((t) => t.n === v.n)?.license ?? "none",
-      })),
-      release: { version: st.version, ...st.release },
-      dnd5e: st.dnd5e,
-      signIn: cfg.signIn,
-    };
+    return controlStatus(admin.status(), await manager.views(), cfg.signIn);
   };
   const control = await serveControl(ctlSocket, command, log);
 

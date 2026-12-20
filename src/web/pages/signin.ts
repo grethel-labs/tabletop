@@ -5,7 +5,7 @@ import { LdapUnavailable } from "../../auth/ldap.ts";
 import { OidcRefused, OidcUnavailable } from "../../auth/oidc.ts";
 import type { Person } from "../../rules.ts";
 import { document, html, type Html } from "../html.ts";
-import { DIRECTORY_DOWN, type Web } from "../context.ts";
+import { DIRECTORY_DOWN, NOTICES, type Web } from "../context.ts";
 import { newToken, sameToken } from "../session.ts";
 
 const PROVIDER_DOWN = "The sign-in provider cannot be reached; try again later.";
@@ -59,16 +59,18 @@ function finish(web: Web, reply: FastifyReply, p: Person, how: string): FastifyR
     }
   }
   web.log(`signin: ${how}: ${p.uid} signed in`);
-  reply.header("set-cookie", web.cookies.issueSession(p));
+  // Foundry sessions an earlier person left in this browser go with the sign-in.
+  reply.header("set-cookie", [web.cookies.issueSession(p), ...web.tableCookies]);
   return reply.redirect("/", 303);
 }
 
 export function signinRoutes(app: FastifyInstance, web: Web): void {
   const expired = "The sign-in form expired. Try again.";
 
-  app.get("/signin", async (req, reply) => {
+  app.get<{ Querystring: { notice?: string } }>("/signin", async (req, reply) => {
     if (web.session(req)) return reply.redirect("/");
-    return show(web, req, reply, 200);
+    const notice = req.query.notice;
+    return show(web, req, reply, 200, typeof notice === "string" && Object.hasOwn(NOTICES, notice) ? NOTICES[notice] : undefined);
   });
 
   app.post("/signin/ldap", async (req, reply) => {
@@ -167,16 +169,17 @@ export function signinRoutes(app: FastifyInstance, web: Web): void {
     return finish(web, reply, p, "oidc");
   });
 
-  // Without a live session there is nothing to protect: clear the cookie and go to the sign-in page.
+  // Without a live session there is nothing to protect: clear the cookies and go to the sign-in page.
+  // Foundry's sessions on the tables' paths go too.
   app.post("/signout", async (req, reply) => {
     if (!web.session(req)) {
-      reply.header("set-cookie", web.cookies.clear("session"));
+      reply.header("set-cookie", [web.cookies.clear("session"), ...web.tableCookies]);
       return reply.redirect("/signin", 303);
     }
     const s = web.posting(req, reply);
     if (!s) return reply;
     web.log(`signout: ${s.uid}`);
-    reply.header("set-cookie", web.cookies.clear("session"));
+    reply.header("set-cookie", [web.cookies.clear("session"), ...web.tableCookies]);
     return reply.redirect("/signin", 303);
   });
 }

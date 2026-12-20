@@ -192,3 +192,44 @@ test("with OIDC only the refresh asks no directory and changes nothing", async (
   assert.deepEqual(calls, []);
   assert.deepEqual(store.get(one), before);
 });
+
+test("left: a session issued before a good read that does not list its person; a failed read keeps the last good one", async () => {
+  const AT = Date.parse("2026-12-20T10:00:00Z");
+  const bob = person("bob", "Bob");
+  let group: Person[] | "down" = "down";
+  const { membership } = setup({
+    group: async () => {
+      if (group === "down") throw new LdapUnavailable("the directory failed: ConnectionError");
+      return group;
+    },
+  });
+  let changes = 0;
+  membership.watch(() => changes++);
+  assert.equal(membership.left("bob", 0), false, "refused before any read");
+  await membership.refresh();
+  assert.equal(membership.left("bob", 0), false, "refused while the directory never answered");
+  group = [alice, bob];
+  await membership.refresh();
+  assert.equal(changes, 1);
+  assert.equal(membership.left("bob", AT - 1), false);
+  group = [alice];
+  await membership.refresh();
+  assert.equal(changes, 2);
+  assert.equal(membership.left("bob", AT - 1), true, "bob left and keeps his session");
+  assert.equal(membership.left("bob", 0), true, "a cookie from before sessions carried iat");
+  assert.equal(membership.left("bob", AT), false, "a session issued after the read was refused");
+  assert.equal(membership.left("alice", AT - 1), false);
+  group = "down";
+  await membership.refresh();
+  assert.equal(membership.left("bob", AT - 1), true, "a failed read let bob back in");
+  assert.equal(membership.left("alice", AT - 1), false, "a failed read locked alice out");
+  group = [alice];
+  await membership.refresh();
+  assert.equal(changes, 2, "a read without a change was announced");
+});
+
+test("left: without a Directory nobody is refused", async () => {
+  const { membership } = setup({ cfg: { ldap: undefined, ldapSource: undefined, oidc: OIDC, signIn: ["oidc"] }, group: async () => [] });
+  await membership.refresh();
+  assert.equal(membership.left("bob", 0), false);
+});

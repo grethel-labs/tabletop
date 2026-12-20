@@ -106,6 +106,7 @@ function setup(o: Options = {}) {
   const auth: AuthOps = {
     ldapSignIn: async (_cfg, _group, uid, password) => GROUP.find((p) => p.uid === uid && password === `pw-${uid}`) ?? null,
     ldapMembers: async () => GROUP,
+    ldapIsMember: async (_cfg, _group, uid) => GROUP.some((p) => p.uid === uid),
     oidcStart: unstubbed,
     oidcFinish: unstubbed,
     admitOidc: unstubbed,

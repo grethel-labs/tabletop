@@ -2,7 +2,7 @@
 // stylesheet, and the page routes from ./pages.
 import formbody from "@fastify/formbody";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { ldapMembers, ldapSignIn } from "../auth/ldap.ts";
+import { ldapIsMember, ldapMembers, ldapSignIn } from "../auth/ldap.ts";
 import { admitOidc, oidcFinish, oidcStart } from "../auth/oidc.ts";
 import { RateLimit } from "../auth/ratelimit.ts";
 import type { CampaignStore } from "../campaigns.ts";
@@ -10,16 +10,16 @@ import type { Config } from "../config.ts";
 import type { Brand } from "../brand.ts";
 import type { Layout } from "../layout.ts";
 import type { People } from "../people.ts";
-import { type AdminOps, type AuthOps, type TableOps, TableRefused } from "../ports.ts";
+import { type AdminOps, type AuthOps, type MemberGate, type TableOps, TableRefused } from "../ports.ts";
 import { attachProxy } from "../proxy.ts";
-import { viewer, type Web } from "./context.ts";
+import { LEFT_GROUP, viewer, type Web } from "./context.ts";
 import { type Html, message, SECURITY_HEADERS, withBrand } from "./html.ts";
 import { adminRoutes } from "./pages/admin.ts";
 import { campaignRoutes } from "./pages/campaign.ts";
 import { homeRoutes } from "./pages/home.ts";
 import { joinRoutes } from "./pages/join.ts";
 import { signinRoutes } from "./pages/signin.ts";
-import { Cookies, sameToken } from "./session.ts";
+import { Cookies, sameToken, type Session } from "./session.ts";
 import { CSS } from "./style.ts";
 import { trustOf } from "./trust.ts";
 
@@ -31,6 +31,8 @@ export interface WebDeps {
   auth: AuthOps;
   people: People;
   admin: AdminOps;
+  // Who left the Directory's group (the membership refresh); without it nobody is refused.
+  members?: MemberGate;
   // The brand files read at start (readBrand); without them pages have no logo or favicon.
   brand?: Brand;
   clock: () => number;
@@ -39,7 +41,7 @@ export interface WebDeps {
 }
 
 // The sign-in functions main passes as deps.auth.
-export const directoryAuth: AuthOps = { ldapSignIn, ldapMembers, oidcStart, oidcFinish, admitOidc };
+export const directoryAuth: AuthOps = { ldapSignIn, ldapMembers, ldapIsMember, oidcStart, oidcFinish, admitOidc };
 
 function makeWeb(deps: WebDeps): Web {
   const cookies = new Cookies(deps.cfg.portalKey, deps.cfg.publicUrl.startsWith("https:"), deps.clock);
@@ -52,8 +54,27 @@ function makeWeb(deps: WebDeps): Web {
   const brand = deps.brand ?? new Map();
   const send = (reply: FastifyReply, status: number, page: Html): FastifyReply =>
     reply.code(status).headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(withBrand(page.value, brand));
-  const session = (req: FastifyRequest) => cookies.session(req.headers.cookie);
   const log = deps.log ?? ((line: string) => console.log(line));
+  // A genuine session ends once its person has left the group (never the admin's).
+  const valid = (s: Session): boolean => s.admin || !deps.members?.left(s.uid, s.iat);
+  const session = (req: FastifyRequest): Session | undefined => {
+    const s = cookies.session(req.headers.cookie);
+    return s && valid(s) ? s : undefined;
+  };
+  // Foundry's session on every table's path, cleared: a sign-in, a sign-out or a person who left
+  // the group leaves no Foundry session behind in the browser.
+  const tableCookies = deps.cfg.licenseKeys.map(
+    (_key, i) => `session=; Path=/play/${i + 1}/; Max-Age=0; HttpOnly; SameSite=Strict${deps.cfg.publicUrl.startsWith("https:") ? "; Secure" : ""}`,
+  );
+  // A genuine session whose person left the group: signed out, and told why.
+  const signOutLeft = (req: FastifyRequest, reply: FastifyReply): boolean => {
+    const s = cookies.session(req.headers.cookie);
+    if (!s || valid(s)) return false;
+    log(`session: ${s.uid} is no longer in the group; signed out`);
+    reply.header("set-cookie", [cookies.clear("session"), ...tableCookies]);
+    reply.redirect(`/signin?notice=${LEFT_GROUP}`, 303);
+    return true;
+  };
   return {
     cfg: deps.cfg,
     campaigns: deps.campaigns,
@@ -68,13 +89,16 @@ function makeWeb(deps: WebDeps): Web {
     adminRate: new RateLimit(10, 5 * 60_000, deps.clock),
     base: deps.cfg.publicUrl.replace(/\/+$/, ""),
     session,
+    valid,
+    tableCookies,
     signedIn(req, reply) {
       const s = session(req);
-      if (!s) reply.redirect("/signin");
+      if (!s && !signOutLeft(req, reply)) reply.redirect("/signin");
       return s;
     },
     posting(req, reply) {
       const s = session(req);
+      if (!s && signOutLeft(req, reply)) return undefined;
       const csrf = field(req, "csrf");
       if (s && csrf !== undefined && sameToken(csrf, s.csrf)) return s;
       send(reply, 403, message("Refused", "This form has expired or did not come from this portal. Go back, reload the page and try again."));
@@ -104,9 +128,12 @@ export function buildServer(deps: WebDeps): FastifyInstance {
     campaigns: deps.campaigns,
     tables: deps.tables,
     session: (header) => web.cookies.session(header),
+    valid: web.valid,
     trusted,
     log: web.log,
   });
+  deps.tables.watch(proxy.recheck);
+  deps.members?.watch(proxy.recheck);
   app.addHook("preClose", async () => proxy.close());
 
   app.get("/healthz", async () => ({ ok: true }));

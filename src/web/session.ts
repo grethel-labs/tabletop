@@ -11,6 +11,8 @@ export const OIDC_MS = 10 * 60_000;
 export interface Session extends Person {
   exp: number;
   csrf: string;
+  // When the session was issued (ms); 0 for a cookie from before sessions carried it.
+  iat: number;
 }
 
 export interface SignInForm {
@@ -64,7 +66,7 @@ const isStr = (v: unknown): v is string => typeof v === "string" && v !== "";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
 const VALID: Record<Kind, (v: Record<string, unknown>) => boolean> = {
-  session: (v) => isStr(v.uid) && isStr(v.name) && typeof v.admin === "boolean" && isStr(v.csrf) && isNum(v.exp),
+  session: (v) => isStr(v.uid) && isStr(v.name) && typeof v.admin === "boolean" && isStr(v.csrf) && isNum(v.exp) && (v.iat === undefined || isNum(v.iat)),
   signin: (v) => isStr(v.csrf) && isNum(v.exp),
   oidc: (v) => isStr(v.state) && isStr(v.verifier) && isStr(v.nonce) && isNum(v.exp),
 };
@@ -130,11 +132,12 @@ export class Cookies {
 
   session(header: string | undefined): Session | undefined {
     const r = this.read("session", header);
-    return r && { uid: r.uid as string, name: r.name as string, admin: r.admin as boolean, csrf: r.csrf as string, exp: r.exp as number };
+    if (!r) return undefined;
+    return { uid: r.uid as string, name: r.name as string, admin: r.admin as boolean, csrf: r.csrf as string, exp: r.exp as number, iat: (r.iat as number | undefined) ?? 0 };
   }
 
   issueSession(p: Person): string {
-    return this.issue("session", { uid: p.uid, name: p.name, admin: p.admin, csrf: newToken() });
+    return this.issue("session", { uid: p.uid, name: p.name, admin: p.admin, csrf: newToken(), iat: this.now() });
   }
 
   signInForm(header: string | undefined): SignInForm | undefined {

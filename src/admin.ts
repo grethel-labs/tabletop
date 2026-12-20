@@ -11,7 +11,8 @@ import { installDnd5e, installModule, PackageError } from "./foundry/packages.ts
 import { ensureRelease, installReleaseZip, ReleaseError, releaseDir } from "./foundry/release.ts";
 import type { Layout } from "./layout.ts";
 import type { Membership } from "./membership.ts";
-import { AdminRefused, type AdminOps, type AdminStatus, type Step, TableRefused } from "./ports.ts";
+import { AdminRefused, type AdminOps, type AdminStatus, type Step, TableRefused, type TableSetup } from "./ports.ts";
+import type { TableView } from "./rules.ts";
 import type { TableManager } from "./tables.ts";
 
 // The portal's own log: every line goes to out (stdout by default) and the last `keep` lines,
@@ -34,6 +35,25 @@ export class PortalLog {
   last(n = 200): string[] {
     return this.#lines.slice(-n);
   }
+}
+
+// What `ctl status` prints in its data: the same states as the admin page.
+export function controlStatus(st: AdminStatus, views: TableView[], signIn: string[]): unknown {
+  return {
+    tables: views.map((v) => {
+      const setup = st.tables.find((t) => t.n === v.n);
+      return {
+        n: v.n,
+        campaign: v.campaignId ?? null,
+        state: v.campaignId !== undefined ? "running" : (v.blocked ?? "free"),
+        license: setup?.license ?? "none",
+        ...(setup?.warning !== undefined ? { warning: setup.warning } : {}),
+      };
+    }),
+    release: { version: st.version, ...st.release },
+    dnd5e: st.dnd5e,
+    signIn,
+  };
 }
 
 export interface AdminDeps {
@@ -125,9 +145,12 @@ export class Admin implements AdminOps {
       eula: this.#accepted(),
       tables: cfg.licenseKeys.map((_key, i) => {
         const n = i + 1;
+        const t: TableSetup = { n, license: licenseState(manager.table(n)!), signing: this.#signing.has(n) };
         const error = this.#licenseErrors.get(n);
-        const license = licenseState(manager.table(n)!);
-        return error === undefined ? { n, license, signing: this.#signing.has(n) } : { n, license, signing: this.#signing.has(n), error };
+        if (error !== undefined) t.error = error;
+        const warning = manager.warning(n);
+        if (warning !== undefined) t.warning = warning;
+        return t;
       }),
       modules: this.#modules(),
       membership: membership?.last(),

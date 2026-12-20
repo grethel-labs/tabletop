@@ -373,7 +373,7 @@ test("a release upload over the limit, sent over HTTP, is refused with 413 and l
   const none = async (): Promise<never> => {
     throw new Error("not used");
   };
-  const auth: AuthOps = { ldapSignIn: none, ldapMembers: none, oidcStart: none, oidcFinish: none, admitOidc: none };
+  const auth: AuthOps = { ldapSignIn: none, ldapMembers: none, ldapIsMember: none, oidcStart: none, oidcFinish: none, admitOidc: none };
   const app = buildServer({ cfg, layout: f.layout, campaigns, tables: manager, auth, people: new People(f.layout), admin, clock: Date.now, log: portalLog.line });
   await app.listen({ host: "127.0.0.1", port: 0 });
   try {

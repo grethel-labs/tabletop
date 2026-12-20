@@ -103,6 +103,11 @@ a system or module folder cannot be read-only or shared by two running tables (t
   `X-Forwarded-Proto: https` (to verify in the portal; Foundry trusts proxy headers in
   socket mode).
 - No idle timeout on upgraded connections. Foundry pings every 20 s.
+- Forward Foundry's `session` cookie only with the portal session of the person the
+  portal's join handed it to (kept in memory per table, gone with the table's process);
+  strip any other. Foundry then sees no session and sends the browser to its join page,
+  which the proxy refuses. Sign-in and sign-out clear `session` on every `/play/<n>/` path.
+  The portal closes an upgraded connection once its person may no longer play there.
 - Block for players: `/play/<n>/join`, `/play/<n>/setup`, `/play/<n>/auth`,
   `/play/<n>/license`, and Foundry's admin-only views `/play/<n>/create`,
   `/play/<n>/update` and `/play/<n>/quit`. The emergency admin reaches `/play/<n>/setup`
