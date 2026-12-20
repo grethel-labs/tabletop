@@ -3,8 +3,9 @@
 #   context=<dir>
 #   portal=real|stub
 # The repository root once its package.json has a "build" script (the portal, design
-# I1); before that a copy of scripts/stub-portal with container/ and LICENSE, so that the
-# image, the installer and the builds can be tried. A release refuses "stub".
+# I1); before that a copy of scripts/stub-portal with container/, assets/brand/ and
+# LICENSE, so that the image, the installer and the builds can be tried. A release
+# refuses "stub".
 #
 #   scripts/image-context.sh OUTDIR
 set -euo pipefail
@@ -24,6 +25,8 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 cp -R "$ROOT/scripts/stub-portal/." "$OUT/"
 cp -R "$ROOT/container" "$OUT/container"
+mkdir -p "$OUT/assets"
+cp -R "$ROOT/assets/brand" "$OUT/assets/brand"
 if [ -f "$ROOT/LICENSE" ]; then cp "$ROOT/LICENSE" "$OUT/"; fi
 echo "context=$OUT"
 echo "portal=stub"
