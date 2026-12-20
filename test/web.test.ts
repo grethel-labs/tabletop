@@ -805,17 +805,37 @@ test("an owner who left stays removed through an edit that leaves them out", asy
   assert.equal(campaigns.get(id)!.owner, "alice");
 });
 
-test("the owner cannot be made a player", async () => {
+test("no web edit makes the owner a player or removes them: only the directory does (R31)", async () => {
+  const { app, campaigns, calls } = setup();
+  const bob = await signIn(app, "bob");
+  const admin = await signInAdmin(app);
+  const { id } = campaigns.create("Lost Mine", "alice");
+  for (const stored of ["gm", "removed"] as const) {
+    for (const editor of [bob, admin]) {
+      for (const want of ["player", "none"]) {
+        campaigns.update(id, { members: { alice: stored, bob: "gm" } });
+        const before = campaigns.get(id);
+        const res = await post(app, editor, `/campaigns/${id}`, { members: "1", "m.alice": want, "m.bob": "player" });
+        assert.equal(res.statusCode, 400, `${want} for a ${stored} owner`);
+        assert.match(res.body, /Only the directory removes the owner, and the owner is never a player\./);
+        assert.deepEqual(campaigns.get(id), before, "a refused edit wrote something");
+      }
+    }
+  }
+  assert.deepEqual(calls.memberChanged, []);
+});
+
+test("the page offers only to set a removed owner back to game master", async () => {
   const { app, campaigns } = setup();
   const bob = await signIn(app, "bob");
   const { id } = campaigns.create("Lost Mine", "alice");
-  campaigns.update(id, { members: { alice: "gm", bob: "gm" } });
-  const res = await post(app, bob, `/campaigns/${id}`, { members: "1", "m.alice": "player" });
-  assert.equal(res.statusCode, 400);
-  assert.match(res.body, /The owner is a game master or removed/);
-  assert.equal(campaigns.get(id)!.members.alice, "gm");
   campaigns.update(id, { members: { alice: "removed", bob: "gm" } });
-  assert.equal((await post(app, bob, `/campaigns/${id}`, { members: "1", "m.alice": "player" })).statusCode, 400);
+  const body = (await get(app, bob, `/campaigns/${id}`)).body;
+  assert.match(body, /<input type="checkbox" name="m\.alice" value="gm">/);
+  assert.doesNotMatch(body, /name="m\.alice" value="(none|player)"/);
+  assert.doesNotMatch(body, /<select name="m\.alice"/);
+  // Saving the form as it is keeps the owner removed.
+  assert.equal((await post(app, bob, `/campaigns/${id}`, { members: "1", "m.bob": "gm" })).statusCode, 303);
   assert.equal(campaigns.get(id)!.members.alice, "removed");
 });
 

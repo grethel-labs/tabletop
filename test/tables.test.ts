@@ -114,7 +114,7 @@ async function until(what: string, check: () => Promise<boolean> | boolean, ms =
   }
 }
 
-type AuditLine = { at: string; actor: string; action: string; table: number; campaign?: string; replaced?: string; exit?: string };
+type AuditLine = { at: string; actor: string; action: string; table: number; campaign?: string; replaced?: string; code?: number | null; signal?: string | null };
 
 function audit(layout: Layout): AuditLine[] {
   const file = resolve(layout.portal, "audit.log");
@@ -442,6 +442,31 @@ test("a crashed Foundry frees its table: a game master loads another campaign th
     await unloadAll(m);
   }
   const crashed = audit(layout).filter((l) => l.action === "crashed");
-  assert.deepEqual(crashed.map((l) => [l.table, l.campaign]), [[1, one]]);
+  assert.deepEqual(crashed.map((l) => [l.actor, l.table, l.campaign, l.code, l.signal]), [["foundry", 1, one, null, "SIGKILL"]]);
   assert.equal(audit(layout).find((l) => l.action === "load" && l.campaign === two)?.replaced, undefined);
+});
+
+test("a normal unload is no crash, also while the proxy asks loaded() during the stop", { timeout: 60_000 }, async () => {
+  const { layout, store, manager } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm" });
+  await m.load(alice, one, 1);
+  const seen = new Set<string | undefined>();
+  let asking = true;
+  const ask = (): void => {
+    seen.add(m.loaded(1));
+    if (asking) setImmediate(ask);
+  };
+  ask();
+  try {
+    await m.unload(alice, 1);
+  } finally {
+    asking = false;
+  }
+  assert.ok(seen.has(one));
+  assert.equal(m.loaded(1), undefined);
+  assert.deepEqual(
+    audit(layout).map((l) => l.action),
+    ["load", "unload"],
+  );
 });

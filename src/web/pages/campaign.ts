@@ -56,13 +56,14 @@ function visible(web: Web, s: Session, id: string): Campaign | undefined {
   return c && canSee(personOf(s), c) ? c : undefined;
 }
 
-// The owner is a game master, or removed once they left the group (R30). A removed owner who is
-// in the group again can be set back to game master; nobody makes the owner a player.
+// The owner is a game master, or removed by the directory refresh once they left the group (R30,
+// R31). A removed owner who is in the group again can be set back to game master; that is the
+// only change a web edit makes to the owner.
 function ownerRow(c: Campaign, offered: Set<string>, nameOf: (uid: string) => string): Html {
   const who = html`${nameOf(c.owner)} <span class="muted">(${c.owner})</span>`;
   if (c.members[c.owner] !== "removed") return html`<tr><td>${who}</td><td>Owner, game master</td></tr>`;
   if (!offered.has(c.owner)) return html`<tr><td>${who}</td><td>Owner, removed (not in the group)</td></tr>`;
-  return html`<tr><td>${who}</td><td><select name="m.${c.owner}" aria-label="Role of the owner"><option value="none" selected>Owner, removed</option><option value="gm">Owner, game master</option></select></td></tr>`;
+  return html`<tr><td>${who}</td><td>Owner, removed <label><input type="checkbox" name="m.${c.owner}" value="gm"> Set back to game master</label></td></tr>`;
 }
 
 // Names come from the picker, then from people.json, then the uid itself.
@@ -120,14 +121,15 @@ ${canDelete(p, c)
 }
 
 // The members the form asks for. Only offered people change; someone taken off becomes "removed"
-// (Foundry blocks them), never dropped. The owner is "gm" or "removed", never a player; a form
-// without the owner keeps their stored role. A string: why the form is refused.
+// (Foundry blocks them), never dropped. For the owner a form may only ask for "gm" (back from
+// removed) or leave them out (stored role kept): only the directory removes an owner (R31), and
+// an owner is never a player. A string: why the form is refused.
 function membersFrom(web: Web, req: FastifyRequest, c: Campaign, picks: Person[]): Record<string, Role> | string {
   const next = new Map<string, Role>(Object.entries(c.members));
   for (const p of picks) {
     const want = web.field(req, `m.${p.uid}`);
     if (want === undefined) continue;
-    if (p.uid === c.owner && want === "player") return "The owner is a game master or removed, never a player.";
+    if (p.uid === c.owner && want !== "gm") return "Only the directory removes the owner, and the owner is never a player.";
     if (want === "gm" || want === "player") next.set(p.uid, want);
     else if (want === "none") {
       if (next.has(p.uid)) next.set(p.uid, "removed");

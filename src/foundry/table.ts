@@ -34,6 +34,12 @@ export interface TableStatus {
   users: number;
 }
 
+// How the last process ended: an exit code, or the signal that ended it.
+export interface TableExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}
+
 export interface TableRequest {
   method?: string;
   headers?: Record<string, string>;
@@ -68,6 +74,7 @@ export class Table {
   #child: ChildProcess | undefined;
   #exited: Promise<void> = Promise.resolve();
   #alive = false;
+  #lastExit: TableExit | undefined;
   #lines: string[] = [];
   #partial = { stdout: "", stderr: "" };
   readonly #timing: Required<TableOptions>;
@@ -83,6 +90,11 @@ export class Table {
     this.dir = resolve(layout.tables, String(n));
     this.socketPath = resolve(this.dir, "foundry.sock");
     this.prefix = `play/${n}`;
+  }
+
+  // How the last process ended; undefined before the first one ended.
+  get lastExit(): TableExit | undefined {
+    return this.#lastExit;
   }
 
   // The child's pid while it runs.
@@ -221,7 +233,8 @@ export class Table {
     child.stdout.on("data", (d: Buffer) => this.#take("stdout", d));
     child.stderr.on("data", (d: Buffer) => this.#take("stderr", d));
     this.#exited = new Promise((done) => {
-      child.once("exit", () => {
+      child.once("exit", (code, signal) => {
+        this.#lastExit = { code, signal };
         this.#alive = false;
         done();
       });

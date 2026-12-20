@@ -222,13 +222,14 @@ export class TableManager implements TableOps {
 
   // A world that runs (ready) but whose process is gone exited without a stop: Foundry crashed.
   // The table is free again, not busy; the next load cleans its socket, links and lock.
-  // Table does not tell the exit code or signal, so the line cannot name it.
   #reap(n: number): void {
     const hold = this.#holds.get(n);
-    if (!hold?.ready || this.#tables.get(n)!.pid !== undefined) return;
+    const table = this.#tables.get(n)!;
+    if (!hold?.ready || table.pid !== undefined) return;
     this.#holds.delete(n);
-    this.#log(`table ${n}: Foundry exited without a stop while ${hold.campaignId} ran; the table is free`);
-    this.#audit("foundry", "crashed", n, hold.campaignId);
+    const exit = table.lastExit ?? { code: null, signal: null };
+    this.#log(`table ${n}: Foundry exited without a stop while ${hold.campaignId} ran (code ${exit.code}, signal ${exit.signal}); the table is free`);
+    this.#audit("foundry", "crashed", n, hold.campaignId, { code: exit.code, signal: exit.signal });
   }
 
   async #users(n: number): Promise<number> {
@@ -241,7 +242,7 @@ export class TableManager implements TableOps {
   }
 
   // Who, what, which table and campaign, when. Never a password, cookie or key.
-  #audit(actor: string, action: string, n: number, campaignId: string, extra: { replaced?: string } = {}): void {
+  #audit(actor: string, action: string, n: number, campaignId: string, extra: { replaced?: string; code?: number | null; signal?: string | null } = {}): void {
     const line = { at: new Date(this.#clock()).toISOString(), actor, action, table: n, campaign: campaignId, ...extra };
     try {
       appendFileSync(resolve(this.layout.portal, "audit.log"), `${JSON.stringify(line)}\n`, { mode: 0o600 });
