@@ -43,13 +43,27 @@ uid=$("${oneoff[@]}" '--entrypoint=["/usr/local/bin/node"]' "$IMAGE" \
   -e 'const fs=require("node:fs"); fs.accessSync("/data", fs.constants.W_OK); console.log(process.getuid())')
 [ "$uid" = 1000 ] || fail "a one-off command does not see /data writable as 1000"
 ok "a one-off command runs as 1000 with the service's data volume"
-if "${oneoff[@]}" '--entrypoint=["/bin/sh"]' "$IMAGE" -c 'test -f /app/dist/ctl.js'; then
-  "${oneoff[@]}" '--entrypoint=["/usr/local/bin/node"]' "$IMAGE" /app/dist/ctl.js status > "$WORK/status.json"
-  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["format"] == 1 and "data" in d, d' "$WORK/status.json"
-  ok "the status action answers in OpsTend's panel envelope"
-else
-  echo "note: no dist/ctl.js in the image yet; the status action is not tried"
-fi
+# The adapter's two actions, as OpsTend runs them: command[0] as the entrypoint.
+"${oneoff[@]}" '--entrypoint=["/usr/local/bin/node"]' "$IMAGE" /app/dist/ctl.js status > "$WORK/status.json" \
+  || { cat "$WORK/status.json"; fail "the status action failed"; }
+python3 - "$WORK/status.json" <<'PY' || fail "the status action's answer is not what the adapter expects"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["format"] == 1, d
+data = d["data"]
+assert isinstance(data["tables"], list), data
+for t in data["tables"]:
+    assert {"n", "campaign", "state", "license"} <= set(t), t
+    assert t["state"] in {"running", "free", "busy", "memory", "setup", "loading", "stopping"}, t
+    assert t["campaign"] is None or t["state"] == "running", t
+assert "state" in data["release"] and "state" in data["dnd5e"], data
+PY
+ok "the status action answers in OpsTend's panel envelope: tables, release, dnd5e"
+"${oneoff[@]}" '--entrypoint=["/usr/local/bin/node"]' "$IMAGE" /app/dist/ctl.js unload-all > "$WORK/unload.json" \
+  || { cat "$WORK/unload.json"; fail "the unload-all action failed"; }
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["format"] == 1 and "data" in d, d' "$WORK/unload.json" \
+  || fail "the unload-all action's answer is not OpsTend's panel envelope"
+ok "the unload-all action answers in OpsTend's panel envelope"
 
 start=$(date +%s)
 podman stop --time 35 "$P" >/dev/null

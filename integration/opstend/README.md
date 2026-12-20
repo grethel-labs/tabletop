@@ -17,6 +17,7 @@ folder names the placeholder `:unreleased`; only a release's copy can be install
 | Network | `egress: allowlist`: `foundryvtt.com`, `api.foundryvtt.com`, `r2.foundryvtt.com`, `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` |
 | Resources | 2 CPUs, 2560 MB (two tables of about 1 GB, plus 512 MB), 20 GB |
 | Check | `GET /healthz` answers 200 `{"ok":true}` |
+| Actions | **Show the tables** (`status`, only reads) and **Unload all tables** (`unload-all`, audited with the actor `ctl`): `/usr/local/bin/node /app/dist/ctl.js …` in a one-off container beside the portal, through its control socket `/data/portal/ctl.sock` |
 
 Settings are those of the design's interface I2 with the same names, each in the
 variable `TABLETOP_<NAME>`. Secrets: `license_keys`, `foundry_username`,
@@ -81,6 +82,10 @@ schema from OpsTend 1.66.1 (`docs/reference/adapter.schema.json`), and against t
 design's interfaces I2 and I5.
 
 ## What was tried
+
+In CI: the adapter against OpsTend's adapter schema; its two actions in a one-off
+container beside the portal under rootless Podman, with OpsTend's options
+(`scripts/ci-podman.sh`).
 
 Not yet: the adapter has not been found, tried in a sandbox, approved or installed by a
 running OpsTend. That happens with release 0.1.0.
