@@ -4,9 +4,6 @@
 # tabletop-VERSION/. bin/service in it installs exactly that folder (design I6).
 #
 #   scripts/bundle.sh VERSION OUTDIR
-#
-# Before the portal has a build script, the stand-in scripts/stub-portal is bundled
-# (scripts/image-context.sh); the file BUNDLE-PORTAL in the bundle says which.
 set -euo pipefail
 
 VERSION=${1:?usage: bundle.sh VERSION OUTDIR}
@@ -15,12 +12,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-info=$("$ROOT/scripts/image-context.sh" "$WORK/stub")
-context=$(sed -n 's/^context=//p' <<< "$info")
-portal=$(sed -n 's/^portal=//p' <<< "$info")
-
 mkdir -p "$WORK/build"
-tar -C "$context" --exclude=./node_modules --exclude=./.git --exclude=./dist --exclude=./.local \
+tar -C "$ROOT" --exclude=./node_modules --exclude=./.git --exclude=./dist --exclude=./.local \
   --exclude=./spike -cf - . | tar -C "$WORK/build" -xf -
 (
   cd "$WORK/build"
@@ -47,7 +40,6 @@ done
 for file in LICENSE README.md CHANGELOG.md SECURITY.md service.yaml; do
   if [ -f "$ROOT/$file" ]; then cp "$ROOT/$file" "$top/"; fi
 done
-echo "$portal" > "$top/BUNDLE-PORTAL"
 
 mkdir -p "$OUT"
 tar -C "$WORK/out" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \

@@ -132,6 +132,25 @@ network:
 tests:
   - {name: The portal answers, service: portal, port: 8080, path: /healthz, expect_status: [200], expect_text: '"ok":true'}
 
+# Through the running portal's control socket (<data>/portal/ctl.sock, design I1), in a
+# one-off container beside it; OpsTend runs command[0] as the entrypoint.
+actions:
+  - id: status
+    label: Show the tables
+    help: >-
+      Each table's state, license and campaign; the Foundry release, the dnd5e system and
+      the sign-in, as the portal sees them now.
+    service: portal
+    command: [/usr/local/bin/node, /app/dist/ctl.js, status]
+    read: true
+  - id: unload-all
+    label: Unload all tables
+    help: >-
+      Saves and stops every loaded campaign, also with players on it, as the admin's
+      force-unload does. The audit log records it with the actor ctl.
+    service: portal
+    command: [/usr/local/bin/node, /app/dist/ctl.js, unload-all]
+
 # The first start downloads the Foundry release and the dnd5e system.
 first_start: {download_gb: 0.4}
 
@@ -150,5 +169,6 @@ notes:
     Publish port 8080 under the portal's host name with Settings → Public access,
     limited to your networks' address ranges, and set "Address of the portal" to it.
   - >-
-    The emergency admin accepts Foundry's license agreement in the portal once per
-    table; the portal never accepts it alone.
+    Sign in to the portal as admin and accept Foundry's license agreement on its admin
+    page; no table's license is signed before that, and the portal never accepts it
+    alone.

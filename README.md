@@ -15,13 +15,12 @@ free table. Nobody needs a Foundry password: the portal signs people into the wo
 themselves. No Foundry file, no game content and no license is in this repository or in
 any of its releases.
 
-**Status: in development, no release.** The portal's Foundry side (running tables,
-licensing them, keeping each world's users in step with the group) is on `main` and tried
-against Foundry 14.371 ([tried.md](docs/tried.md)); the web portal around it (sign-in,
-campaigns, the HTTP server) is being written ([plan](docs/superpowers/plans/2026-12-12-portal.md)).
-The delivery (image, OpsTend adapter, host installer, LXC and VM builds, releases) exists
-and is tried in CI with a stand-in portal (`scripts/stub-portal`). Nothing has run on a
-fleet yet.
+**Status: in development, no release.** The portal is on `main`: sign-in, campaigns,
+tables, the gated proxy and the admin page. Its Foundry side is tried against Foundry
+14.371 ([tried.md](docs/tried.md)); the trial of the whole portal on the real Foundry is
+still to come ([plan](docs/superpowers/plans/2026-12-12-portal.md)). The delivery (image,
+OpsTend adapter, host installer, LXC and VM builds, releases) is tried in CI with the
+built portal, without Foundry. Nothing has run on a fleet yet.
 
 [OpsTend adapter](integration/opstend/README.md) · [Host install](docs/install-host.md) ·
 [Container](docs/container.md) · [Design](docs/design-delivery.md) ·
@@ -102,13 +101,15 @@ application's settings and the Directory comes from OpsTend.
 
 ## Tried and not tried
 
-Tried in CI on every pull request, with fake settings and the stand-in portal:
+Tried in CI on every pull request, with fake settings and the built portal (no Foundry,
+no Directory):
 
 - the image on amd64 and arm64: sealed as OpsTend's sandbox runs it (read-only, no
   capabilities, no network, throwaway secrets), `/healthz`, no secret in the log, stop
-  within 30 s with a child process that ignores `SIGTERM`, a restart on the same data,
-  writes only to `/data` and `/tmp`, exit 2 for an invalid setting; under rootless Podman
-  with OpsTend's options, and a one-off command beside it the way OpsTend runs actions;
+  within 30 s with a process that ignores `SIGTERM`, a restart on the same data, writes
+  only to `/data` and `/tmp`, exit 2 for an invalid setting; under rootless Podman with
+  OpsTend's options, and the adapter's actions (`status`, `unload-all`) in a one-off
+  container beside it, the way OpsTend runs them;
 - the adapter against OpsTend 1.66.1's adapter schema and the design's interfaces;
 - `bin/service` on amd64 and arm64 as root under systemd: install, again unchanged,
   health, status, backup and restore, an unhealthy upgrade that goes back, stop with no
@@ -116,8 +117,9 @@ Tried in CI on every pull request, with fake settings and the stand-in portal:
 - the LXC template built; the VM image built and **booted in CI's QEMU** with cloud-init
   settings until `/healthz` answers. The VM image has not been booted on Proxmox.
 
-Not tried: the real portal in any of these (it has no server and no build yet), a release, OpsTend
-finding and installing tabletop, and anything on the real fleet.
+Not tried: a table loaded in any of these (CI has no Foundry; the portal's own tests stop
+a fake Foundry that ignores `SIGTERM`), a release, OpsTend finding and installing
+tabletop, and anything on the real fleet.
 
 ## Security
 
