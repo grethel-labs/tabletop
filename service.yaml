@@ -1,9 +1,10 @@
 schemaVersion: v0alpha1
 name: tabletop
 status: in-development
-# Tried in CI only, with a stand-in portal and fake settings: the image (Docker and
-# rootless Podman), bin/service under systemd, the LXC template build and the VM image
-# booted in QEMU. Nothing has run on a fleet.
+# Tried in CI with the built portal (no Foundry) and fake settings: the image (Docker and
+# rootless Podman, with the adapter's actions), bin/service under systemd, the LXC
+# template build and the VM image booted in QEMU; the installer and the LXC template also
+# live on Proxmox (docs/delivery-tried.md). Nothing has run on a fleet.
 capabilities:
   implemented: [validate, plan, apply, upgrade, status, health, backup, restore, destroy]
   not_implemented: []

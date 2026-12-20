@@ -15,10 +15,10 @@ free table. Nobody needs a Foundry password: the portal signs people into the wo
 themselves. No Foundry file, no game content and no license is in this repository or in
 any of its releases.
 
-**Status: in development, no release.** The portal is on `main`: sign-in, campaigns,
-tables, the gated proxy and the admin page. Its Foundry side is tried against Foundry
-14.371 ([tried.md](docs/tried.md)); the trial of the whole portal on the real Foundry is
-still to come ([plan](docs/superpowers/plans/2026-12-12-portal.md)). The delivery (image,
+**Status: first release, 0.1.0.** The portal is on `main`: sign-in, campaigns, tables, the
+gated proxy and the admin page. It is tried end to end against Foundry 14.371
+in a test container; [tried.md](docs/tried.md) says how, and what is covered only by tests
+against fakes (among them OIDC, FreeIPA and OpsTend's gateway). The delivery (image,
 OpsTend adapter, host installer, LXC and VM builds, releases) is tried in CI with the
 built portal, without Foundry. Nothing has run on a fleet yet.
 
@@ -182,8 +182,8 @@ no Directory):
   settings until `/healthz` answers. The VM image has not been booted on Proxmox.
 
 Not tried: a table loaded in any of these (CI has no Foundry; the portal's own tests stop
-a fake Foundry that ignores `SIGTERM`), a release, OpsTend finding and installing
-tabletop, and anything on the real fleet.
+a fake Foundry that ignores `SIGTERM`), OpsTend finding and installing tabletop, and
+anything on the real fleet.
 
 ## Security
 
@@ -197,7 +197,7 @@ file system. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) say
 Releases are made by [release.yml](.github/workflows/release.yml) from the pull requests'
 Conventional Commit titles and `release:*` labels: a signed multi-arch image, the OpsTend
 adapter pinned by digest, the host bundle, the LXC template and the VM image
-([releasing.md](docs/releasing.md)). There is no release yet.
+([releasing.md](docs/releasing.md)). The first release is 0.1.0.
 
 ## Licence
 

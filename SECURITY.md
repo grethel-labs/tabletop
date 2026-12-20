@@ -1,6 +1,6 @@
 # Security policy
 
-tabletop is in development and has no release; it has not run on a fleet yet.
+tabletop's first release is 0.1.0; it has not run on a fleet yet.
 
 Report vulnerabilities privately through
 [GitHub Security Advisories](https://github.com/grethel-labs/tabletop/security/advisories/new),

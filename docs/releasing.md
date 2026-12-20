@@ -33,7 +33,6 @@ Nobody tags by hand: `.github/workflows/release.yml` decides on every push to `m
 5. **files** (amd64): the host bundle (`scripts/bundle.sh`), the LXC template
    (`scripts/build-lxc.sh`), the VM image (`scripts/build-vm.sh`), and a boot of that VM
    image in QEMU with cloud-init settings until `/healthz` answers (`scripts/ci-vm.sh`).
-   It refuses a bundle with the stand-in portal.
 6. **publish**: the shared `release-publish` action makes the release `tabletop
    <version>` with the files below, `SHA256SUMS`, Sigstore signatures and provenance for
    each file, and moves the major tag (`v0`, `v1`, …).
