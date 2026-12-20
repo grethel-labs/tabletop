@@ -1202,6 +1202,27 @@ test("the home page shows tables that are loading or stopping and offers neither
   assert.deepEqual(options, ["1"]);
 });
 
+test("the table picker starts on the first free table; with none free, on the first in use", async () => {
+  const pick = async (views: TableView[]) => {
+    const { app } = setup({ views });
+    const alice = await signIn(app, "alice");
+    await newCampaign(app, alice, "Lost Mine");
+    const body = (await get(app, alice, "/")).body;
+    return {
+      options: [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]),
+      selected: [...body.matchAll(/<option value="(\d+)" selected>/g)].map((m) => m[1]),
+    };
+  };
+  assert.deepEqual(await pick([{ n: 1, users: 1, campaignId: "c-other" }, { n: 2, users: 0 }, { n: 3, users: 0 }]), {
+    options: ["1", "2", "3"],
+    selected: ["2"],
+  });
+  assert.deepEqual(await pick([{ n: 1, users: 1, campaignId: "c-other" }, { n: 2, users: 0, campaignId: "c-third" }]), {
+    options: ["1", "2"],
+    selected: [],
+  });
+});
+
 // --- minor fixes
 
 test("the admin, who never plays, sees no Join button; a member does", async () => {

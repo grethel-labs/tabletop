@@ -11,13 +11,15 @@ function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Htm
   const at = views.find((t) => t.campaignId === c.id);
   const where = at ? html`Table ${at.n}, ${at.users} playing` : html`<span class="muted">Not loaded</span>`;
   const usable = views.filter((t) => t.campaignId !== undefined || t.blocked === undefined);
+  // The picker starts on the first free table; with none free the browser shows the first one.
+  const free = usable.find((t) => t.campaignId === undefined)?.n;
   const action = at
     ? p.admin
       ? ""
       : html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button>Join</button></form>`
     : usable.length > 0
       ? html`<form method="post" action="/campaigns/${c.id}/load" class="inline">${csrfField(v)}
-<select name="table" aria-label="Table">${usable.map((t) => html`<option value="${t.n}">Table ${t.n}${t.campaignId ? " (in use)" : ""}</option>`)}</select>
+<select name="table" aria-label="Table">${usable.map((t) => html`<option value="${t.n}"${t.n === free ? html` selected` : ""}>Table ${t.n}${t.campaignId ? " (in use)" : ""}</option>`)}</select>
 <button>Load</button></form>`
       : "";
   return html`<tr><td><a href="/campaigns/${c.id}">${c.title}</a></td><td>${role ?? (p.admin ? "Admin" : "")}</td><td>${where}</td><td>${action}</td></tr>`;
