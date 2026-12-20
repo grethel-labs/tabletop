@@ -50,6 +50,7 @@ virt-customize -a "$WORK/$file" --no-network \
   --copy-in "$WORK/node-v$node_version:/opt/tabletop" \
   --copy-in "$BUNDLE:/root" \
   --run-command "cd /root && tar -xzf $(basename "$BUNDLE") && tabletop-$version/bin/service apply --stage --offline-stage --format json && rm -rf $(basename "$BUNDLE") tabletop-$version" \
+  --run-command "for f in icon.svg icon-512.png logo-light.svg logo-dark.svg; do test -f /opt/tabletop/$version/assets/brand/\$f || exit 1; done" \
   --run-command 'truncate -s 0 /etc/machine-id' >&2
 
 mkdir -p "$OUT"

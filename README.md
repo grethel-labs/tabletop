@@ -1,22 +1,30 @@
-# tabletop
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <img src="assets/brand/logo-light.svg" alt="tabletop by Grethel Labs" width="312">
+  </picture>
+</p>
 
-**A campaign portal for Foundry VTT in a fleet run by OpsTend: the group signs in with the
-account it already has, sees its campaigns, loads one onto a table and joins with one
-click.**
+<p align="center"><b>Foundry VTT campaigns and tables for a fleet run by OpsTend, with the fleet's sign-in.</b></p>
 
-The portal runs the owner's own Foundry VTT: it downloads the release with the owner's
-foundryvtt.com account, runs one Foundry process per license key (a *table*), and lets
-members of a Directory group load their campaign onto a free table. Nobody needs a
-Foundry password: the portal signs people into the world as themselves. No Foundry file,
-no game content and no license is in this repository or in any of its releases.
+The group signs in with the account it already has in the fleet, sees its campaigns, loads
+one onto a table and joins with one click. The portal runs the owner's own Foundry VTT: it
+downloads the release with the owner's foundryvtt.com account, runs one Foundry process per
+license key (a *table*), and lets members of a Directory group load their campaign onto a
+free table. Nobody needs a Foundry password: the portal signs people into the world as
+themselves. No Foundry file, no game content and no license is in this repository or in
+any of its releases.
 
-**Status: in development, no release.** The portal is being written
-([plan](docs/superpowers/plans/2026-12-12-portal.md)); the delivery around it (image,
-OpsTend adapter, host installer, LXC and VM builds, releases) exists and is tried in CI
-with a stand-in portal (`scripts/stub-portal`). Nothing has run on a fleet yet.
+**Status: in development, no release.** The portal's Foundry side (running tables,
+licensing them, keeping each world's users in step with the group) is on `main` and tried
+against Foundry 14.371 ([tried.md](docs/tried.md)); the web portal around it (sign-in,
+campaigns, the HTTP server) is being written ([plan](docs/superpowers/plans/2026-12-12-portal.md)).
+The delivery (image, OpsTend adapter, host installer, LXC and VM builds, releases) exists
+and is tried in CI with a stand-in portal (`scripts/stub-portal`). Nothing has run on a
+fleet yet.
 
-[Design](docs/design-delivery.md) · [OpsTend adapter](integration/opstend/README.md) ·
-[Host install](docs/install-host.md) · [Container](docs/container.md) ·
+[OpsTend adapter](integration/opstend/README.md) · [Host install](docs/install-host.md) ·
+[Container](docs/container.md) · [Design](docs/design-delivery.md) ·
 [Releasing](docs/releasing.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## What it is for
@@ -24,7 +32,10 @@ with a stand-in portal (`scripts/stub-portal`). Nothing has run on a fleet yet.
 - **Sign in with the fleet's account.** By password against the Directory (FreeIPA,
   LDAPS only) or through the fleet's sign-in service (OpenID Connect). Only members of
   one Directory group (`tabletop` by default) get in, both ways; membership is checked
-  again while they play.
+  again while they play. Only direct members count: add people to the group itself, not
+  through a subgroup (a group of subgroups only shows "directory unavailable" on the
+  admin page). The names `admin` and `tabletop-portal` are reserved, so the Directory's
+  own `admin` cannot sign in to the portal.
 - **Campaigns and tables.** Members create campaigns, add other members, load a campaign
   onto a free table and join from the browser. A loaded table is not taken from the
   people playing on it; the admin can unload it.
@@ -42,6 +53,7 @@ with a stand-in portal (`scripts/stub-portal`). Nothing has run on a fleet yet.
 | [`integration/opstend/`](integration/opstend/) | the OpsTend adapter, one service `portal` with `uses: directory` |
 | [`bin/service`](bin/service) | the host installer for Debian 13 under systemd ([install-host.md](docs/install-host.md)) |
 | [`scripts/`](scripts/) | the host bundle, the LXC template and VM image builds, and the CI trials of each |
+| [`docs/delivery-tried.md`](docs/delivery-tried.md) | what of the delivery was tried live on Proxmox, and what was not |
 | [`.github/workflows/`](.github/workflows/) | checks on every pull request, releases by label ([releasing.md](docs/releasing.md)) |
 
 ## Run it
@@ -82,7 +94,7 @@ application's settings and the Directory comes from OpsTend.
 | `portal_key` | – | root of sessions and derived passwords, at least 16 characters (secret; OpsTend makes it) |
 | `public_url` | – | the address people open, `https://…`; needed for OpenID Connect |
 | `group` | `tabletop` | the Directory group whose members may sign in |
-| `trusted_proxies` | – | CIDRs of the reverse proxy whose forwarded headers are believed |
+| `trusted_proxies` | – | CIDRs the reverse proxy connects from; only their forwarded headers are believed. Without it every client shares the proxy's address for the sign-in limit (under OpsTend: [integration/opstend/README.md](integration/opstend/README.md)) |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | – | from the identity service's `client-key-add` |
 | `ldap_url`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_user_base`, `ldap_group_base`, `ldap_ca` | – | Directory access outside OpsTend; `ldaps://` only, `ldap_ca` is PEM text or a path |
 | `membership_refresh_minutes` | `15` | how often membership is checked again |
@@ -104,10 +116,24 @@ Tried in CI on every pull request, with fake settings and the stand-in portal:
 - the LXC template built; the VM image built and **booted in CI's QEMU** with cloud-init
   settings until `/healthz` answers. The VM image has not been booted on Proxmox.
 
-Not tried: the real portal in any of these (it is not merged yet), a release, OpsTend
+Not tried: the real portal in any of these (it has no server and no build yet), a release, OpsTend
 finding and installing tabletop, and anything on the real fleet.
+
+## Security
+
+Secrets (license keys, the Foundry account, the admin password, the portal key, the OIDC
+secret) come only from settings at run time and never appear in a log, an error, the
+image or a release file. The image runs without root, capabilities or a writable root
+file system. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) says.
+
+## Releases
+
+Releases are made by [release.yml](.github/workflows/release.yml) from the pull requests'
+Conventional Commit titles and `release:*` labels: a signed multi-arch image, the OpsTend
+adapter pinned by digest, the host bundle, the LXC template and the VM image
+([releasing.md](docs/releasing.md)). There is no release yet.
 
 ## Licence
 
-Apache-2.0 ([LICENSE](LICENSE)). Foundry Virtual Tabletop is a product of Foundry Gaming
+Apache-2.0 ([LICENSE](LICENSE)); the marks are described in [branding.md](docs/branding.md). Foundry Virtual Tabletop is a product of Foundry Gaming
 LLC under its own license; tabletop contains none of it and needs your own license key.

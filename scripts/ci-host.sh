@@ -53,7 +53,10 @@ out=$("$service" status --format json)
 pid=$(systemctl show -p MainPID --value tabletop)
 [ "$(ps -o user= -p "$pid" | tr -d ' ')" = tabletop ] || fail "the portal does not run as tabletop"
 [ "$(readlink /opt/tabletop/current)" = "$version" ] || fail "/opt/tabletop/current"
-ok "status: $version active, runs as tabletop, settings root 0600, data tabletop 0700"
+for file in icon.svg icon-512.png logo-light.svg logo-dark.svg; do
+  [ -f "/opt/tabletop/current/assets/brand/$file" ] || fail "assets/brand/$file is not installed"
+done
+ok "status: $version active, runs as tabletop, settings root 0600, data tabletop 0700, marks installed"
 
 "$service" backup --to "$WORK/backup.tar.gz" --format json > /dev/null
 touch /var/lib/tabletop/marker-after-backup
