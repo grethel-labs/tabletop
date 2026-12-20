@@ -94,6 +94,9 @@ export interface AdminOps {
   // tables in the background. AdminRefused without a release or when the text has changed.
   acceptEula(by: string, sha256: string): void;
   installModule(manifestUrl: string): Promise<{ id: string; version: string }>;
+  // Moves a free table's license of a changed key to the trash, so the key in the settings is
+  // applied. AdminRefused when its license is for that key; TableRefused while it is in use.
+  resetLicense(by: string, n: number): Promise<void>;
   // A release zip the admin uploaded, checked like a download. AdminRefused unless the release
   // step failed; ReleaseError when the zip fails a check.
   uploadRelease(zipPath: string): Promise<void>;

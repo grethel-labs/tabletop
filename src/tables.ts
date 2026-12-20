@@ -5,7 +5,7 @@ import { totalmem } from "node:os";
 import { resolve } from "node:path";
 import type { Campaign, CampaignStore } from "./campaigns.ts";
 import type { Config } from "./config.ts";
-import { JoinRefused, serverJoin, syncLive } from "./foundry/live.ts";
+import { JoinRefused, resetPassword, serverJoin, syncLive } from "./foundry/live.ts";
 import type { Release } from "./foundry/release.ts";
 import { Table, cleanStale, type TableOptions } from "./foundry/table.ts";
 import { syncStopped, type DesiredUser } from "./foundry/users.ts";
@@ -252,14 +252,29 @@ export class TableManager implements TableOps {
   }
 
   // Joins under table n's lock, so no load or member change runs in between; the session is kept
-  // as p's for this table (the proxy forwards it only for p).
+  // as p's for this table (the proxy forwards it only for p). A member Foundry refuses (their
+  // password was changed in Foundry) gets the derived password back once, and the join is tried
+  // again; a second refusal is the JoinRefused the caller gets.
   join(p: Person, campaignId: string, n: number): Promise<string> {
     return this.#locked(n, async () => {
       const table = this.#tables.get(n);
       const c = this.campaigns.get(campaignId);
       if (!table || !c || this.loaded(n) !== campaignId) throw new TableRefused("This campaign is not loaded at a table. Load it first.");
       if (!canPlay(p, { n, campaignId, users: 0 }, c)) throw new TableRefused("Only members of this campaign join it.");
-      const session = await serverJoin(table, p.uid, campaignId, this.cfg.portalKey);
+      let session: string;
+      try {
+        session = await serverJoin(table, p.uid, campaignId, this.cfg.portalKey);
+      } catch (e) {
+        if (!(e instanceof JoinRefused) || p.admin) throw e;
+        this.#log(`table ${n}: ${campaignId}: the join of ${p.uid} was refused; their password in the world is set back to the portal's`);
+        try {
+          await resetPassword(table, campaignId, this.cfg.portalKey, p.uid);
+        } catch (r) {
+          this.#log(`table ${n}: ${campaignId}: the password of ${p.uid} could not be set back: ${r instanceof Error ? r.name : "error"}`);
+          throw e;
+        }
+        session = await serverJoin(table, p.uid, campaignId, this.cfg.portalKey);
+      }
       const sessions = this.#players.get(n) ?? new Map<string, string>();
       this.#players.set(n, sessions);
       const own = [...sessions].filter(([, uid]) => uid === p.uid).map(([id]) => id);
@@ -357,13 +372,18 @@ export class TableManager implements TableOps {
     return Object.entries(c.members).map(([uid, role]) => ({ uid, name: this.#names(uid) ?? uid, role: foundryRole(role) }));
   }
 
+  // An audit line for something done to table n outside a load or unload (a license reset).
+  audit(actor: string, action: string, n: number): void {
+    this.#audit(actor, action, n, undefined);
+  }
+
   // Who, what, which table and campaign, when. Never a password, cookie or key.
-  #audit(actor: string, action: string, n: number, campaignId: string, extra: { replaced?: string; code?: number | null; signal?: string | null } = {}): void {
+  #audit(actor: string, action: string, n: number, campaignId: string | undefined, extra: { replaced?: string; code?: number | null; signal?: string | null } = {}): void {
     const line = { at: new Date(this.#clock()).toISOString(), actor, action, table: n, campaign: campaignId, ...extra };
     try {
       appendFileSync(resolve(this.layout.portal, "audit.log"), `${JSON.stringify(line)}\n`, { mode: 0o600 });
     } catch (e) {
-      this.#log(`audit: a line could not be written: ${e instanceof Error ? e.name : "error"}: ${actor} ${action} table ${n} ${campaignId}`);
+      this.#log(`audit: a line could not be written: ${e instanceof Error ? e.name : "error"}: ${actor} ${action} table ${n} ${campaignId ?? ""}`.trimEnd());
     }
   }
 

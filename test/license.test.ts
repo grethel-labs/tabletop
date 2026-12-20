@@ -58,7 +58,12 @@ test("after recordEulaAcceptance the table is signed, and a signed table is left
     return start(w);
   };
   const before = readFileSync(resolve(t1.dir, "Config/license.json"), "utf8");
-  assert.deepEqual(await ensureLicense(t1, "CCCCCCCCCCCCCCCCCCCCCCC3", layout, text), { state: "signed" });
+  assert.deepEqual(await ensureLicense(t1, KEY1, layout, text), { state: "signed" });
+  // Another key in the settings: the table holds the old key's license (R33); still nothing is
+  // started or written.
+  assert.deepEqual(await ensureLicense(t1, "CCCCCCCCCCCCCCCCCCCCCCC3", layout, text), { state: "key-changed" });
+  assert.equal(licenseState(t1, "cccc-cccc-cccc-cccc-cccc-ccc3"), "key-changed");
+  assert.equal(licenseState(t1, "aaaa aaaa-aaaaaaaaaaaaaaa1"), "signed", "the key is compared without spaces, dashes and case");
   assert.equal(readFileSync(resolve(t1.dir, "Config/license.json"), "utf8"), before);
   assert.equal(starts, 0, "a signed table was started");
   assert.deepEqual(t1.log(), logBefore, "a signed table was started");

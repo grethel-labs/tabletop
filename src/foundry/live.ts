@@ -55,9 +55,7 @@ export async function serverJoin(table: Table, uid: string, worldId: string, por
 // The portal signs in as its own Gamemaster for this and closes the socket before it returns:
 // an open socket counts in api/status users, and a table in use is not stopped.
 export async function syncLive(table: Table, worldId: string, portalKey: string, desired: DesiredUser[]): Promise<void> {
-  const before = (await table.status()).users;
-  const gm = await connect(table, await serverJoin(table, PORTAL_UID, worldId, portalKey));
-  try {
+  await asPortal(table, worldId, portalKey, async (gm) => {
     const reply = await modify(gm, "get", { query: {}, broadcast: false }, []);
     const changes = planUsers((reply.result ?? []) as UserDoc[], desired, worldId, portalKey);
     // In the plan's order: blocks, then updates (renames ordered), then the new users.
@@ -68,6 +66,24 @@ export async function syncLive(table: Table, worldId: string, portalKey: string,
     if (creates.length) {
       await modify(gm, "create", { data: creates.map(fields), keepId: true, renderSheet: false }, creates.flatMap(secrets));
     }
+  });
+}
+
+// Sets uid's password in a running world back to the derived one: for a player who changed it in
+// Foundry, or whose Gamemaster did, and is refused at the next join.
+export async function resetPassword(table: Table, worldId: string, portalKey: string, uid: string): Promise<void> {
+  const password = foundryPassword(portalKey, worldId, uid);
+  await asPortal(table, worldId, portalKey, async (gm) => {
+    await modify(gm, "update", { updates: [{ _id: foundryUserId(uid), password }], diff: true }, [password]);
+  });
+}
+
+// Runs fn on a socket signed in as the portal's own Gamemaster, closed before this returns.
+async function asPortal(table: Table, worldId: string, portalKey: string, fn: (gm: Socket) => Promise<void>): Promise<void> {
+  const before = (await table.status()).users;
+  const gm = await connect(table, await serverJoin(table, PORTAL_UID, worldId, portalKey));
+  try {
+    await fn(gm);
   } finally {
     await close(gm);
     await settle(table, before);

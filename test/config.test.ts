@@ -24,6 +24,17 @@ test("splits license keys and trims them", () => {
   assert.deepEqual(c.licenseKeys, ["AAAA-1", "BBBB-2"]);
 });
 
+test("a license key listed twice, also with other dashes, spaces or case, is a ConfigError naming license_keys without the key", () => {
+  for (const keys of ["AAAA-BBBB-CCCC, aaaabbbbcccc", "AAAABBBBCCCC,AAAA BBBB CCCC", "ABC,DEF,ABC"]) {
+    assert.throws(
+      () => loadConfig({ ...base, TABLETOP_LICENSE_KEYS: keys }),
+      (e: unknown) => e instanceof ConfigError && /license_keys/.test(e.message) && !/AAAA|aaaa|ABC/.test(e.message),
+      keys,
+    );
+  }
+  assert.deepEqual(loadConfig({ ...base, TABLETOP_LICENSE_KEYS: "AAAA-1,AAAA-2" }).licenseKeys, ["AAAA-1", "AAAA-2"]);
+});
+
 test("defaults", () => {
   const c = loadConfig(base);
   assert.equal(c.foundryVersion, "14.371");

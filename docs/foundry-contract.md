@@ -94,6 +94,12 @@ a system or module folder cannot be read-only or shared by two running tables (t
   `04-proxy.test.ts` and in Chromium, for two tables in one browser.
 - Sessions live in Foundry's memory: after a restart every old session is gone and the
   player needs a new handoff.
+- A member whose join is refused (their password was changed in Foundry) gets the derived
+  password back once: under the table's lock the portal sends `{_id, password}` over its
+  Gamemaster socket (below) and joins again. A second refusal is shown to the player and
+  logged by name. Tried against the fake only.
+- Before a load, a portal user whose stored document has no hash (a cleared password) gets
+  the derived password, as one whose hash does not match.
 
 ## Proxy
 

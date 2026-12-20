@@ -1,6 +1,7 @@
 // The emergency admin's page: the Foundry release, dnd5e and the EULA, every table's license,
 // campaign and users, modules, the last membership refresh, campaigns and the log tails. And the
-// admin's actions: accept the EULA, force an unload, install a module, upload the release zip.
+// admin's actions: accept the EULA, force an unload, reset a table's license after its key changed,
+// install a module, upload the release zip.
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -19,6 +20,7 @@ const LICENSE: Record<TableSetup["license"], string> = {
   none: "No key yet",
   "needs-eula": "Key applied; EULA not signed",
   signed: "Signed",
+  "key-changed": "The key in the settings changed; this table holds the old key's license and does not start",
 };
 
 // A byte count as the admin reads it: "1 GiB", "256 MiB" or "1000 bytes".
@@ -99,7 +101,9 @@ export function adminRoutes(app: FastifyInstance, web: Web): void {
       const what = setup?.warning ? html`${name}<br><span class="notice">${setup.warning}</span>` : name;
       const unload = t.campaignId
         ? html`<form method="post" action="/admin/tables/${t.n}/unload" class="inline">${csrfField(v)}<button class="danger">Unload</button></form>`
-        : "";
+        : setup?.license === "key-changed"
+          ? html`<form method="post" action="/admin/tables/${t.n}/license-reset" class="inline">${csrfField(v)}<button class="danger">Reset license</button></form>`
+          : "";
       return html`<tr><td>Table ${t.n}</td><td>${license}</td><td>${what}</td><td>${t.users} connected</td><td>${unload}</td></tr>`;
     };
     const body = html`<h1>Admin</h1>
@@ -190,6 +194,21 @@ ${accepted
       return web.failed(reply, s, "unload", e);
     }
     web.log(`table ${n}: unloaded by ${s.uid} on the admin page`);
+    return reply.redirect("/admin", 303);
+  });
+
+  // The old key's license goes to the trash; the license flow then signs the configured key.
+  app.post<{ Params: { n: string } }>("/admin/tables/:n/license-reset", async (req, reply) => {
+    const s = posting(req, reply);
+    if (!s) return reply;
+    const n = /^[1-9]\d{0,3}$/.test(req.params.n) ? Number(req.params.n) : undefined;
+    if (n === undefined || !web.tables.table(n)) return web.send(reply, 404, message("Not found", "There is nothing here.", viewer(s)));
+    try {
+      await web.admin.resetLicense(s.uid, n);
+    } catch (e) {
+      if (e instanceof AdminRefused) return web.send(reply, 409, message("Refused", e.message, viewer(s)));
+      return web.failed(reply, s, "license reset", e);
+    }
     return reply.redirect("/admin", 303);
   });
 

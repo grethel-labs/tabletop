@@ -41,6 +41,9 @@ const adminOps: AdminOps = {
   installModule: async () => {
     throw new Error("installModule is not stubbed");
   },
+  resetLicense: async () => {
+    throw new Error("resetLicense is not stubbed");
+  },
   uploadRelease: async () => {
     throw new Error("uploadRelease is not stubbed");
   },

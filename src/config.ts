@@ -74,6 +74,11 @@ export function isAddressOrCidr(entry: string): boolean {
   }
 }
 
+// A license key as Foundry compares it: without spaces and dashes, upper case.
+export function normalizeKey(key: string): string {
+  return key.replace(/[\s-]/g, "").toUpperCase();
+}
+
 // Messages name the setting, never its value: ldap_* and the others lower-case without the
 // TABLETOP_ prefix, OPSTEND_DIRECTORY_* by their full variable name.
 export function loadConfig(
@@ -180,6 +185,12 @@ export function loadConfig(
   const o = group("oidc", ["issuer", "client_id", "client_secret"]);
   if (o && get("public_url") === undefined) problems.push("public_url is required when OIDC is set");
 
+  // One process per key (spec anti-goal): a key listed twice would run two tables on it.
+  const licenseKeys = list("license_keys");
+  if (new Set(licenseKeys.map(normalizeKey)).size !== licenseKeys.length) {
+    problems.push("license_keys lists a key more than once; each table needs its own key");
+  }
+
   const trustedProxies = list("trusted_proxies");
   if (!trustedProxies.every(isAddressOrCidr)) problems.push("trusted_proxies must list IP addresses or CIDR ranges, separated by commas");
 
@@ -196,7 +207,7 @@ export function loadConfig(
     foundryVersion: get("foundry_version") ?? "14.371",
     foundryUsername: get("foundry_username"),
     foundryPassword: get("foundry_password"),
-    licenseKeys: list("license_keys"),
+    licenseKeys,
     group: get("group") ?? "tabletop",
     publicUrl: get("public_url") ?? `http://localhost:${port}`,
     ldap,

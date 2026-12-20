@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { io, type Socket } from "socket.io-client";
@@ -15,7 +15,7 @@ import { LdapUnavailable } from "../src/auth/ldap.ts";
 import { CampaignStore } from "../src/campaigns.ts";
 import type { Config } from "../src/config.ts";
 import { JoinRefused, serverJoin } from "../src/foundry/live.ts";
-import { foundryUserId } from "../src/foundry/users.ts";
+import { foundryUserId, PORTAL_UID } from "../src/foundry/users.ts";
 import { ensureLayout } from "../src/layout.ts";
 import { Membership } from "../src/membership.ts";
 import { People } from "../src/people.ts";
@@ -203,6 +203,34 @@ function upgrade(g: Setup, cookie: string): Promise<number> {
   });
 }
 
+// A Gamemaster's change to a user of the world running on table 1, as Foundry's user settings
+// make it (here through the portal's own Gamemaster).
+async function changeUser(g: Setup, changes: Record<string, unknown>): Promise<void> {
+  const table = g.manager.table(1)!;
+  const session = await serverJoin(table, PORTAL_UID, g.x, g.cfg.portalKey);
+  const agent = new http.Agent();
+  (agent as unknown as { createConnection: () => net.Socket }).createConnection = () => net.connect(table.socketPath);
+  const socket = io("http://localhost", {
+    path: "/play/1/socket.io",
+    transports: ["websocket"],
+    upgrade: false,
+    reconnection: false,
+    agent: agent as never,
+    extraHeaders: { cookie: `session=${session}`, origin: "http://localhost" },
+  });
+  try {
+    await new Promise<void>((ok, fail) => {
+      socket.once("session", () => ok());
+      socket.once("connect_error", fail);
+    });
+    const operation = { updates: [changes], diff: true, modifiedTime: Date.now(), render: true };
+    const reply = await new Promise<{ error?: { message?: string } }>((ok) => socket.emit("modifyDocument", { type: "User", action: "update", operation }, ok));
+    assert.equal(reply.error, undefined, reply.error?.message);
+  } finally {
+    socket.close();
+  }
+}
+
 const joined = async (g: Setup, a: { jar: Jar; csrf: string }): Promise<void> => {
   const res = await postForm(g, a.jar, `/campaigns/${g.x}/join`, { csrf: a.csrf });
   assert.equal(res.status, 303, `join answered ${res.status}: ${await res.text()}`);
@@ -374,6 +402,30 @@ test("join refuses someone who may not play, and gives a refused join as JoinRef
     await assert.rejects(g.manager.join(BOB, g.x, 1), JoinRefused);
     await g.manager.unload(ALICE, 1);
     assert.equal(g.manager.playerOf(1, s), undefined, "a session outlived its world");
+  } finally {
+    await g.stop();
+  }
+});
+
+test("a member whose Foundry password was changed joins again: the portal sets it back once; one Foundry blocks gets 502", { timeout: 60_000 }, async () => {
+  const g = await setup();
+  try {
+    await g.manager.load(ALICE, g.x, 1);
+    await changeUser(g, { _id: foundryUserId("bob"), password: "bobs-own-password" });
+    await assert.rejects(serverJoin(g.manager.table(1)!, "bob", g.x, SECRETS.portalKey), JoinRefused);
+    const bob = await signIn(g, "bob");
+    await joined(g, bob);
+    const game = await bob.jar.fetch(`${g.origin}/play/1/game`);
+    assert.equal(game.status, 200);
+    assert.ok((await game.text()).includes(`data-user="${foundryUserId("bob")}"`));
+    assert.ok(g.portalLog.last().some((l) => l.includes("bob") && l.includes("password")), g.portalLog.last().join("\n"));
+
+    // Foundry blocks bob though the campaign lets him play: setting the password back does not let him in.
+    await changeUser(g, { _id: foundryUserId("bob"), role: 0 });
+    const res = await postForm(g, bob.jar, `/campaigns/${g.x}/join`, { csrf: bob.csrf });
+    assert.equal(res.status, 502);
+    assert.ok(g.portalLog.last().some((l) => l.includes("table refused the join of bob")), g.portalLog.last().join("\n"));
+    assert.ok(!g.portalLog.last().join("\n").includes(SECRETS.portalKey));
   } finally {
     await g.stop();
   }

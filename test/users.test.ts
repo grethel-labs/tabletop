@@ -183,6 +183,26 @@ test("a second syncStopped with the same members changes nothing", { timeout: 60
   assert.deepEqual(await rawUsers(world), first, "the second run rewrote a document");
 });
 
+test("syncStopped gives a portal user whose password was cleared the derived one again", { timeout: 60_000 }, async () => {
+  const { layout, store, table } = setup();
+  const { id } = store.create("Cleared", "alice");
+  const world = worldDir(layout, id);
+  await syncStopped(world, id, KEY, [alice, bob]);
+  // Someone cleared bob's password while the world ran (Foundry stores empty strings then).
+  const db = new ClassicLevel<string, string>(resolve(world, "data/users"), { valueEncoding: "utf8" });
+  const key = `!users!${foundryUserId("bob")}`;
+  await db.put(key, JSON.stringify({ ...JSON.parse(await db.get(key) as string), password: "", passwordSalt: "" }));
+  await db.close();
+  await syncStopped(world, id, KEY, [alice, bob]);
+  assert.ok(verifies((await docs(world)).get(foundryUserId("bob"))!, foundryPassword(KEY, id, "bob")), "bob's password was not reset");
+  await table.start(id);
+  try {
+    assert.equal(await joins(table, "bob", id), true, "bob is still locked out");
+  } finally {
+    await table.stop();
+  }
+});
+
 test("the admin and portal users are Gamemasters in every synced world, with passwords per world", { timeout: 60_000 }, async () => {
   const { layout, store } = setup();
   const worlds = [store.create("One", "alice").id, store.create("Two", "bob").id];
