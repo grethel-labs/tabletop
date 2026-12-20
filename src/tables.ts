@@ -48,10 +48,11 @@ function readMemoryMax(): string | undefined {
   }
 }
 
-// A campaign that table n holds: while it loads (ready false) and while it runs.
+// A campaign that table n holds: while it loads, while it runs and while it stops. Only a running
+// one is loaded(); the others show as loading or stopping.
 interface Hold {
   campaignId: string;
-  ready: boolean;
+  phase: "loading" | "running" | "stopping";
 }
 
 export class TableManager implements TableOps {
@@ -118,7 +119,7 @@ export class TableManager implements TableOps {
   loaded(n: number): string | undefined {
     this.#reap(n);
     const hold = this.#holds.get(n);
-    return hold?.ready ? hold.campaignId : undefined;
+    return hold?.phase === "running" ? hold.campaignId : undefined;
   }
 
   table(n: number): Table | undefined {
@@ -146,7 +147,7 @@ export class TableManager implements TableOps {
       const elsewhere = [...this.#holds].some(([m, h]) => m !== n && h.campaignId === campaignId);
       const decision = canLoad(p, c, { n, campaignId: current, users }, elsewhere);
       if (!decision.ok) throw new TableRefused(REFUSALS[decision.reason]);
-      this.#holds.set(n, { campaignId, ready: false });
+      this.#holds.set(n, { campaignId, phase: "loading" });
       let stopped = false;
       try {
         await table.stop();
@@ -163,7 +164,7 @@ export class TableManager implements TableOps {
         }
         throw e;
       }
-      this.#holds.set(n, { campaignId, ready: true });
+      this.#holds.set(n, { campaignId, phase: "running" });
       this.#audit(p.uid, "load", n, campaignId, current === undefined ? {} : { replaced: current });
     });
   }
@@ -179,8 +180,8 @@ export class TableManager implements TableOps {
       if (!canUnload(p, { n, campaignId: current, users }, this.campaigns.get(current))) {
         throw new TableRefused("Only a member of the loaded campaign can unload it, and only while nobody plays.");
       }
-      // Not ready while it stops: the exit that follows is no crash.
-      this.#holds.set(n, { campaignId: current, ready: false });
+      // Not running while it stops: the exit that follows is no crash.
+      this.#holds.set(n, { campaignId: current, phase: "stopping" });
       try {
         await table.stop();
       } finally {
@@ -258,6 +259,8 @@ export class TableManager implements TableOps {
   }
 
   #blocked(n: number): TableView["blocked"] {
+    const phase = this.#holds.get(n)?.phase;
+    if (phase === "loading" || phase === "stopping") return phase;
     if (this.#busy.has(n)) return "busy";
     if (n > this.#max) return "memory";
     return this.#ready(n) === undefined ? undefined : "setup";
@@ -271,12 +274,12 @@ export class TableManager implements TableOps {
     return table;
   }
 
-  // A world that runs (ready) but whose process is gone exited without a stop: Foundry crashed.
+  // A world that runs (phase running) but whose process is gone exited without a stop: Foundry crashed.
   // The table is free again, not busy; the next load cleans its socket, links and lock.
   #reap(n: number): void {
     const hold = this.#holds.get(n);
     const table = this.#tables.get(n)!;
-    if (!hold?.ready || table.pid !== undefined) return;
+    if (hold?.phase !== "running" || table.pid !== undefined) return;
     this.#holds.delete(n);
     const exit = table.lastExit ?? { code: null, signal: null };
     this.#log(`table ${n}: Foundry exited without a stop while ${hold.campaignId} ran (code ${exit.code}, signal ${exit.signal}); the table is free`);

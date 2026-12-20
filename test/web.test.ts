@@ -1121,3 +1121,20 @@ test("the home page shows busy, over-memory and not-set-up tables and offers non
   const options = [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]);
   assert.deepEqual(options, ["1"]);
 });
+
+test("the home page shows tables that are loading or stopping and offers neither for a load", async () => {
+  const { app } = setup({
+    views: [
+      { n: 1, users: 0 },
+      { n: 2, users: 0, blocked: "loading" },
+      { n: 3, users: 0, blocked: "stopping" },
+    ],
+  });
+  const alice = await signIn(app, "alice");
+  await newCampaign(app, alice, "Lost Mine");
+  const body = (await get(app, alice, "/")).body;
+  assert.match(body, /<td>Table 2<\/td><td><span class="muted">Loading a campaign<\/span><\/td>/);
+  assert.match(body, /<td>Table 3<\/td><td><span class="muted">Unloading<\/span><\/td>/);
+  const options = [...body.matchAll(/<option value="(\d+)"/g)].map((m) => m[1]);
+  assert.deepEqual(options, ["1"]);
+});

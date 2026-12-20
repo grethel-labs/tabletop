@@ -597,3 +597,29 @@ test("unloadAll stops every table at once, each through unload as the actor, wit
   );
   assert.ok(!logs.some((l) => /exited without a stop/.test(l)), logs.join("\n"));
 });
+
+test("views name a table that is loading or stopping, not free", { timeout: 60_000 }, async () => {
+  const { layout, store, cfg, logs } = setup();
+  // Listens 1.5 s after its start and ignores SIGTERM: each stop waits stopMs (2 s).
+  const m = new TableManager(cfg, layout, stubRelease(resolve(layout.cache, "slow"), "slow"), store, {
+    table: { readyMs: 20_000, stopMs: 2_000 },
+    memoryMax: () => String(16 * GIB),
+    log: (l) => logs.push(l),
+  });
+  const one = campaign(store, "One", { alice: "gm" });
+  const view = async (): Promise<unknown> => (await m.views()).find((v) => v.n === 1);
+  try {
+    const loading = m.load(alice, one, 1);
+    await until("table 1 loading", async () => m.table(1)!.pid !== undefined);
+    assert.deepEqual(await view(), { n: 1, users: 0, blocked: "loading" });
+    await loading;
+    assert.deepEqual(await view(), { n: 1, campaignId: one, users: 0 });
+    const stopping = m.unloadAll("ctl");
+    await until("table 1 stopping", async () => ((await view()) as { blocked?: string }).blocked !== undefined);
+    assert.deepEqual(await view(), { n: 1, users: 0, blocked: "stopping" });
+    await stopping;
+    assert.deepEqual(await view(), { n: 1, users: 0 });
+  } finally {
+    await unloadAll(m);
+  }
+});

@@ -19,6 +19,7 @@ import { buildServer } from "../src/web/server.ts";
 import {
   alive,
   build,
+  kill,
   ctl,
   DIST,
   fixture,
@@ -125,7 +126,7 @@ test("main serves /healthz and its brand, writes nothing outside its folders, an
     assert.deepEqual(readdirSync(f.root), before.root);
     assert.deepEqual(readdirSync(tmpdir()).filter((n) => !before.tmp.includes(n)), [], "main wrote next to its data folders");
   } finally {
-    r.child.kill("SIGKILL");
+    kill(r, f);
   }
 });
 
@@ -170,7 +171,7 @@ test("a release that cannot be downloaded is a state: /healthz answers, the proc
     r.child.kill("SIGTERM");
     assert.equal((await r.exited).code, 0);
   } finally {
-    r.child.kill("SIGKILL");
+    kill(r, f);
   }
 });
 
@@ -194,9 +195,12 @@ test("the sandbox start (C1): random secrets, no public_url, no Directory, no OI
   const r = run(env, f.root);
   try {
     assert.equal((await healthy(r, f.port)).status, 200);
+    // Every ctl answer of this run, for the secret check below.
+    let printed = "";
     let status: { format: number; data: { release: { state: string; error?: string }; signIn: string[]; tables: unknown[] } } | undefined;
     await until("the release step failed", async () => {
       const got = await ctl(f.env.TABLETOP_DATA_DIR!, "status");
+      printed += got.out + got.err;
       status = got.code === 0 ? JSON.parse(got.out) : undefined;
       return status?.data.release.state === "failed";
     });
@@ -208,10 +212,14 @@ test("the sandbox start (C1): random secrets, no public_url, no Directory, no OI
     r.child.kill("SIGTERM");
     assert.equal((await r.exited).code, 0, r.err());
     for (const [name, value] of Object.entries(env)) {
-      if (/PASSWORD|KEY/.test(name)) for (const v of value.split(",")) assert.ok(!r.out().includes(v) && !r.err().includes(v), `main logged ${name}`);
+      if (!/PASSWORD|KEY|USERNAME/.test(name)) continue;
+      for (const v of value.split(",")) {
+        assert.ok(!r.out().includes(v) && !r.err().includes(v), `main logged ${name}`);
+        assert.ok(!printed.includes(v), `ctl status printed ${name}`);
+      }
     }
   } finally {
-    r.child.kill("SIGKILL");
+    kill(r, f);
   }
 });
 
@@ -233,7 +241,7 @@ test("SIGTERM with table 1 on a Foundry that ignores SIGTERM: exit 0 within 30 s
     assert.ok(took >= 14_000, `the stop took ${took} ms: SIGKILL came before 15 s`);
     assert.equal(alive(pid), false, "the stubborn child outlived the portal");
   } finally {
-    r.child.kill("SIGKILL");
+    kill(r, f);
   }
 });
 
@@ -268,7 +276,7 @@ test("a stop that hangs (a load in flight on a Foundry that never answers) exits
     assert.match(lines[0]!, /^tabletop: could not stop within 28 s/);
     await until("the child gone", () => !alive(pid), 2_000);
   } finally {
-    r.child.kill("SIGKILL");
+    kill(r, f);
   }
 });
 
@@ -305,7 +313,7 @@ test("a SIGTERM during the start waits for the start, then stops and exits 0", {
     assert.ok(out.includes("stopping on SIGTERM\n"), out);
     assert.ok(out.includes(`listening on :${f.port}\n`), out);
   } finally {
-    r.child.kill("SIGKILL");
+    kill(r, f);
   }
 });
 
@@ -327,7 +335,7 @@ test("at start main removes uploads a crash left and campaigns in the trash for 
     r.child.kill("SIGTERM");
     assert.equal((await r.exited).code, 0);
   } finally {
-    r.child.kill("SIGKILL");
+    kill(r, f);
   }
 });
 

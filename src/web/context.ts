@@ -18,6 +18,8 @@ export const BLOCKED: Record<NonNullable<TableView["blocked"]>, string> = {
   busy: "Held by a process the portal did not start",
   memory: "Not enough memory",
   setup: "Not ready yet",
+  loading: "Loading a campaign",
+  stopping: "Unloading",
 };
 
 export interface Web {

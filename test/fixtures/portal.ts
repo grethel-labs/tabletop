@@ -2,7 +2,7 @@
 // folder as after an install, settings, and a child running dist/main.js or dist/ctl.js.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -48,7 +48,7 @@ export async function freePort(): Promise<number> {
 
 // Settings and a data folder as after an install: the release in the cache (the fake, a stub, or
 // none), dnd5e installed, table 1 licensed (the fake takes any signature), and one campaign.
-export async function fixture(o: { release?: "fake" | "stubborn" | "silent" | "none" } = {}): Promise<Fixture> {
+export async function fixture(o: { release?: "fake" | "stubborn" | "slow" | "silent" | "none" } = {}): Promise<Fixture> {
   const root = mkdtempSync(resolve(tmpdir(), "main-"));
   // The fake Foundry imports packages (classic-level); its copy under root finds them here.
   symlinkSync(resolve(ROOT, "node_modules"), resolve(root, "node_modules"), "dir");
@@ -171,6 +171,19 @@ export async function loadTable1(f: Fixture): Promise<Response> {
     return load.status !== 409;
   });
   return load!;
+}
+
+// For a test's finally: main and every Foundry process it started (FAKE_FOUNDRY_PID_DIR) are
+// killed, so a failed test leaves no orphan behind.
+export function kill(r: Run, f: Fixture): void {
+  r.child.kill("SIGKILL");
+  for (const name of readdirSync(f.pids)) {
+    try {
+      process.kill(Number(name), "SIGKILL");
+    } catch {
+      // gone
+    }
+  }
 }
 
 export function alive(pid: number): boolean {

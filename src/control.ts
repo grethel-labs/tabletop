@@ -13,8 +13,12 @@ export type Answer = { data: unknown } | { error: string };
 export const NOT_RUNNING = "the portal is not running";
 // The longest a request line may be; commands are short.
 const MAX_LINE = 1024;
-// How long the portal waits for a request line.
+// How long the portal waits for a request line, and how long it keeps a connection open after
+// its answer was written (a client that never closes holds no descriptor beyond that).
 const READ_MS = 5_000;
+const LINGER_MS = 500;
+// More clients at once than any panel needs; further connections are refused.
+const MAX_CLIENTS = 32;
 
 export function controlPath(dataDir: string): string {
   return resolve(dataDir, "portal", "ctl.sock");
@@ -35,32 +39,39 @@ export interface Control {
   close(): Promise<void>;
 }
 
-// True when something accepts connections on the socket (or does not answer within 2 s, which is
-// taken as a live but busy portal: its socket is never removed).
-function answers(path: string): Promise<boolean> {
+// "live" when something accepts connections on the socket (or does not answer within 2 s, which
+// is taken as a live but busy portal), "dead" when nothing listens (ECONNREFUSED) or it is gone
+// (ENOENT); any other error (EACCES, ENOTSOCK, …) is its code: nothing is known.
+function probe(path: string): Promise<"live" | "dead" | string> {
   return new Promise((done) => {
     const conn = net.connect(path);
     conn.setTimeout(2_000, () => {
       conn.destroy();
-      done(true);
+      done("live");
     });
     conn.once("connect", () => {
       conn.destroy();
-      done(true);
+      done("live");
     });
-    conn.once("error", () => done(false));
+    conn.once("error", (e: NodeJS.ErrnoException) => {
+      conn.destroy();
+      done(e.code === "ECONNREFUSED" || e.code === "ENOENT" ? "dead" : (e.code ?? e.name));
+    });
   });
 }
 
-// At start, before anything else touches the data folder: a socket nobody answers on (a crash
-// left it) is removed; one a live portal answers on stops this start.
+// At start, before anything else touches the data folder: a socket nobody listens on (a crash
+// left it) is removed; one a live portal answers on, or one that cannot be checked, stops this
+// start and stays.
 export async function clearStale(path: string): Promise<void> {
   try {
     lstatSync(path);
   } catch {
     return;
   }
-  if (await answers(path)) throw new Error("another portal is running on this data dir");
+  const found = await probe(path);
+  if (found === "live") throw new Error("another portal is running on this data dir");
+  if (found !== "dead") throw new Error(`the control socket ${path} cannot be checked: ${found}`);
   rmSync(path, { force: true });
 }
 
@@ -84,7 +95,9 @@ export async function serveControl(path: string, handle: (command: Command) => P
       }
       socket.off("data", onData);
       socket.setTimeout(0);
-      void answer(line.slice(0, end)).then((a) => socket.end(`${JSON.stringify(a)}\n`));
+      void answer(line.slice(0, end)).then((a) =>
+        socket.end(`${JSON.stringify(a)}\n`, () => setTimeout(() => socket.destroy(), LINGER_MS).unref()),
+      );
     };
     socket.on("data", onData);
   });
@@ -107,6 +120,7 @@ export async function serveControl(path: string, handle: (command: Command) => P
     }
   };
 
+  server.maxConnections = MAX_CLIENTS;
   const umask = process.umask(0o177);
   try {
     server.listen(path);
