@@ -104,7 +104,11 @@ a system or module folder cannot be read-only or shared by two running tables (t
   socket mode).
 - No idle timeout on upgraded connections. Foundry pings every 20 s.
 - Block for players: `/play/<n>/join`, `/play/<n>/setup`, `/play/<n>/auth`,
-  `/play/<n>/license`.
+  `/play/<n>/license`, and Foundry's admin-only views `/play/<n>/create`,
+  `/play/<n>/update` and `/play/<n>/quit`. The emergency admin reaches `/play/<n>/setup`
+  only; the rest of this list is blocked for the admin too. `/play/<n>/players` and
+  `/play/<n>/upload` stay open: Foundry checks the role there (to verify against the real
+  Foundry in Task 15).
 
 ## Status
 

@@ -1,7 +1,8 @@
 // The gated proxy: /play/<n>/... goes to table n's Unix socket, HTTP and WebSocket upgrades alike
 // (docs/foundry-contract.md "Proxy"). Only someone canPlay lets through gets there, decided per
 // request against the campaign loaded on n at that moment. Foundry's join, setup, auth and license
-// pages stay closed to players; the emergency admin reaches setup only.
+// pages and its admin-only create, update and quit views (R29) stay closed to players; the
+// emergency admin reaches setup only.
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -23,7 +24,7 @@ export interface ProxyDeps {
 }
 
 const ROUTE = /^\/play\/([1-9]\d{0,3})(?=[/?]|$)/;
-const BLOCKED = new Set(["join", "setup", "auth", "license"]);
+const BLOCKED = new Set(["join", "setup", "auth", "license", "create", "update", "quit"]);
 const FORWARDED = /^(x-forwarded-.*|forwarded|x-real-ip)$/;
 
 type Gate = { n: number; socketPath: string; url: string } | { status: 400 | 403 | 404; text: string };

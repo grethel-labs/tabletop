@@ -41,7 +41,16 @@ export async function installDnd5e(layout: Layout, pin: Config["dnd5e"], fetchIm
   await installTree(zip, dir, "system.json", "dnd5e");
 }
 
-export async function installModule(layout: Layout, manifestUrl: string, fetchImpl: FetchImpl = fetch): Promise<{ id: string; version: string }> {
+// The most a module's manifest and its zip may be; the unpacked size has unpackZip's cap.
+export const MAX_MANIFEST = 2 ** 20;
+export const MAX_MODULE_ZIP = 256 * 2 ** 20;
+
+export async function installModule(
+  layout: Layout,
+  manifestUrl: string,
+  fetchImpl: FetchImpl = fetch,
+  limits: { manifestBytes?: number; zipBytes?: number } = {},
+): Promise<{ id: string; version: string }> {
   const manifest = URL.parse(manifestUrl);
   if (!manifest || manifest.protocol !== "https:" || !MANIFEST_HOSTS.includes(manifest.host) || hasUserinfo(manifest)) {
     throw new PackageError(`a module manifest must be an https URL on ${MANIFEST_HOSTS.join(" or ")}, without credentials`);
@@ -49,8 +58,9 @@ export async function installModule(layout: Layout, manifestUrl: string, fetchIm
   let data: { id?: unknown; version?: unknown; download?: unknown };
   try {
     const res = await follow(manifest.href, fetchImpl, [...MANIFEST_HOSTS, ...ASSET_HOSTS]);
-    data = (await res.json()) as typeof data;
+    data = JSON.parse(await readCapped(res, limits.manifestBytes ?? MAX_MANIFEST)) as typeof data;
   } catch (err) {
+    if (err instanceof PackageError) throw err;
     if (err instanceof DownloadError) throw new PackageError(`the module manifest could not be fetched: ${err.message}`);
     throw new PackageError(`the module manifest could not be read: ${safeMessage(err)}`);
   }
@@ -63,9 +73,33 @@ export async function installModule(layout: Layout, manifestUrl: string, fetchIm
     throw new PackageError(`the download of module ${id} must be an https URL on github.com, without credentials`);
   }
   const zip = resolve(downloads(layout), `module-${id}.zip`);
-  await fetchFile(target.href, zip, fetchImpl, undefined, `module ${id}`);
+  await fetchFile(target.href, zip, fetchImpl, limits.zipBytes ?? MAX_MODULE_ZIP, `module ${id}`);
   await installTree(zip, resolve(layout.shared.modules, id), "module.json", id);
   return { id, version };
+}
+
+// A manifest's text, refused once it passes max bytes (by its Content-Length, or while read).
+async function readCapped(res: Response, max: number): Promise<string> {
+  const tooLarge = () => new PackageError(`the module manifest is larger than ${max} bytes`);
+  if (Number(res.headers.get("content-length") ?? 0) > max) {
+    await res.body?.cancel();
+    throw tooLarge();
+  }
+  if (!res.body) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function downloads(layout: Layout): string {

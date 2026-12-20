@@ -16,7 +16,7 @@ import { Table } from "../src/foundry/table.ts";
 import { foundryUserId, syncStopped } from "../src/foundry/users.ts";
 import { ensureLayout, type Layout } from "../src/layout.ts";
 import { People } from "../src/people.ts";
-import type { AuthOps, TableOps } from "../src/ports.ts";
+import type { AdminOps, AuthOps, TableOps } from "../src/ports.ts";
 import { foundryRole, type Person } from "../src/rules.ts";
 import { buildServer } from "../src/web/server.ts";
 import { Cookies } from "../src/web/session.ts";
@@ -88,12 +88,30 @@ const ops: TableOps = {
   load: async () => assert.fail("load is not part of these tests"),
   unload: async () => assert.fail("unload is not part of these tests"),
   memberChanged: async () => undefined,
+  deleteIfUnloaded: async () => assert.fail("delete is not part of these tests"),
 };
 
 const unstubbed = async (): Promise<never> => {
   throw new Error("sign-in is not part of these tests");
 };
 const auth: AuthOps = { ldapSignIn: unstubbed, ldapMembers: unstubbed, oidcStart: unstubbed, oidcFinish: unstubbed, admitOidc: unstubbed };
+
+// The admin side (release, licenses, installs) is not part of these tests.
+const adminOps: AdminOps = {
+  status: () => ({ version: "14.371", release: { state: "ok" }, dnd5e: { state: "ok" }, tables: [], modules: [] }),
+  eula: () => undefined,
+  acceptEula: () => undefined,
+  installModule: async () => {
+    throw new Error("installModule is not stubbed");
+  },
+  uploadRelease: async () => {
+    throw new Error("uploadRelease is not stubbed");
+  },
+  uploads: () => tmpdir(),
+  maxUpload: 2 ** 30,
+  log: () => [],
+  tableLog: () => [],
+};
 
 function config(over: Partial<Config> = {}): Config {
   return {
@@ -117,7 +135,7 @@ function config(over: Partial<Config> = {}): Config {
 
 function build(over: Partial<Config> = {}): { app: FastifyInstance; logs: string[] } {
   const logs: string[] = [];
-  const app = buildServer({ cfg: config(over), layout, campaigns, tables: ops, auth, people: new People(layout), clock: Date.now, log: (l) => logs.push(l) });
+  const app = buildServer({ cfg: config(over), layout, campaigns, tables: ops, auth, people: new People(layout), admin: adminOps, clock: Date.now, log: (l) => logs.push(l) });
   return { app, logs };
 }
 
@@ -396,6 +414,22 @@ test("Foundry's join, setup, auth and license pages are closed to players; the a
   for (const path of ["join", "auth", "license"]) {
     assert.equal((await admin.jar.fetch(`${portal.origin}/play/1/${path}`)).status, 403, `${path} for the admin`);
   }
+});
+
+test("Foundry's create, update and quit views are closed to players and to the admin (R29)", { timeout: 30_000 }, async () => {
+  const { jar, csrf } = signedIn(carol);
+  assert.equal((await join(portal, jar, csrf, x)).status, 303);
+  const admin = signedIn(ADMIN);
+  for (const path of ["create", "update", "quit", "Create", "UPDATE/", "quit?x=1", "%71uit", "game/../update"]) {
+    for (const [who, j] of [["a player", jar], ["the admin", admin.jar]] as const) {
+      const res = await j.fetch(`${portal.origin}/play/1/${path}`);
+      assert.equal(res.status, 403, `/play/1/${path} answered ${res.status} for ${who}`);
+    }
+  }
+  const post = await jar.fetch(`${portal.origin}/play/1/quit`, { method: "POST", headers: { origin: portal.origin, "content-type": FORM }, body: "" });
+  assert.equal(post.status, 403);
+  // The game itself still reaches the table.
+  assert.equal((await jar.fetch(`${portal.origin}/play/1/game`)).status, 200);
 });
 
 // Request targets the HTTP parser takes but WHATWG URL parsing (which http-proxy-3 uses to build

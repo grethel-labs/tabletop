@@ -63,13 +63,17 @@ test("update title rewrites world.json title and keeps other fields", () => {
   assert.equal(world.coreVersion, "14.371");
 });
 
-test("update keeps the owner as gm", () => {
+test("update keeps the owner gm or removed: a removed owner stays removed until set back to gm", () => {
   const { store } = setup();
   const c = store.create("T", "alice");
   assert.equal(store.update(c.id, { members: { alice: "player", bob: "player" } }).members.alice, "gm");
   assert.equal(store.update(c.id, { members: { bob: "gm" } }).members.alice, "gm");
-  assert.equal(store.update(c.id, { members: { alice: "removed" } }).members.alice, "gm");
-  assert.equal(store.get(c.id)?.members.alice, "gm");
+  assert.equal(store.update(c.id, { members: { alice: "removed", bob: "gm" } }).members.alice, "removed");
+  assert.equal(store.update(c.id, { members: { bob: "gm" } }).members.alice, "removed", "leaving the owner out restored them");
+  assert.equal(store.update(c.id, { title: "U" }).members.alice, "removed");
+  assert.equal(store.get(c.id)?.members.alice, "removed");
+  assert.equal(store.get(c.id)?.owner, "alice");
+  assert.equal(store.update(c.id, { members: { alice: "gm", bob: "gm" } }).members.alice, "gm");
 });
 
 test("update keeps removed members listed", () => {

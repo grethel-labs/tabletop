@@ -1,5 +1,6 @@
 // HTML built from a tagged template that escapes every value. raw() marks a trusted fragment.
 import { createHash } from "node:crypto";
+import type { Brand } from "../brand.ts";
 
 export class Html {
   constructor(readonly value: string) {}
@@ -68,15 +69,34 @@ export function document(title: string, body: Html, viewer?: Viewer): Html {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} · Tabletop</title>
 <link rel="stylesheet" href="/style.css">
+${raw(BRAND_HEAD)}
 </head>
 <body>
-<header><strong>Tabletop</strong>${nav}</header>
+<header>${raw(BRAND_LOGO)}${nav}</header>
 <main>
 ${body}
 </main>
 </body>
 </html>
 `;
+}
+
+// Where the page frame puts the favicon links and the logo. web.send fills them in from the brand
+// files the portal found (withBrand), so pages need not know which there are. No escaped value
+// can hold these comments: "<" is always escaped.
+const BRAND_HEAD = "<!--brand-head-->";
+const BRAND_LOGO = "<!--brand-logo-->";
+
+export function withBrand(page: string, brand: Brand): string {
+  const head = [
+    brand.has("icon.svg") ? '<link rel="icon" type="image/svg+xml" href="/brand/icon.svg">' : "",
+    brand.has("icon-512.png") ? '<link rel="apple-touch-icon" href="/brand/icon-512.png">' : "",
+  ].join("");
+  const dark = brand.has("logo-dark.svg") ? '<source media="(prefers-color-scheme: dark)" srcset="/brand/logo-dark.svg">' : "";
+  const logo = brand.has("logo-light.svg")
+    ? `<a href="/" class="brand"><picture>${dark}<img src="/brand/logo-light.svg" alt="tabletop by Grethel Labs"></picture></a>`
+    : "<strong>Tabletop</strong>";
+  return page.replace(BRAND_HEAD, head).replace(BRAND_LOGO, logo);
 }
 
 // A page that only says something, with a way back.

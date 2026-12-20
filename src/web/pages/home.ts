@@ -3,17 +3,18 @@ import type { FastifyInstance } from "fastify";
 import type { Campaign } from "../../campaigns.ts";
 import { canSee, canUnload, type Person, type TableView } from "../../rules.ts";
 import { csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
-import { personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
+import { BLOCKED, personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
 
 function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Html {
   const role = Object.hasOwn(c.members, p.uid) ? ROLE_NAMES[c.members[p.uid]!] : undefined;
   const at = views.find((t) => t.campaignId === c.id);
   const where = at ? html`Table ${at.n}, ${at.users} playing` : html`<span class="muted">Not loaded</span>`;
+  const usable = views.filter((t) => t.campaignId !== undefined || t.blocked === undefined);
   const action = at
     ? html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button>Join</button></form>`
-    : views.length > 0
+    : usable.length > 0
       ? html`<form method="post" action="/campaigns/${c.id}/load" class="inline">${csrfField(v)}
-<select name="table" aria-label="Table">${views.map((t) => html`<option value="${t.n}">Table ${t.n}${t.campaignId ? " (in use)" : ""}</option>`)}</select>
+<select name="table" aria-label="Table">${usable.map((t) => html`<option value="${t.n}">Table ${t.n}${t.campaignId ? " (in use)" : ""}</option>`)}</select>
 <button>Load</button></form>`
       : "";
   return html`<tr><td><a href="/campaigns/${c.id}">${c.title}</a></td><td>${role ?? (p.admin ? "Admin" : "")}</td><td>${where}</td><td>${action}</td></tr>`;
@@ -22,7 +23,7 @@ function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Htm
 // A table shows a campaign's title only to someone who may see that campaign.
 function tableRow(p: Person, v: Viewer, t: TableView, c: Campaign | undefined): Html {
   const what = !t.campaignId
-    ? html`<span class="muted">Free</span>`
+    ? html`<span class="muted">${t.blocked ? BLOCKED[t.blocked] : "Free"}</span>`
     : c && canSee(p, c)
       ? html`<a href="/campaigns/${c.id}">${c.title}</a>`
       : "Another campaign";

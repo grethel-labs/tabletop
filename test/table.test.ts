@@ -191,8 +191,10 @@ test("after a crash cleanStale removes the socket, the links and the lock, and t
   const crashed = new Table(1, layout, RELEASE, KEY);
   await crashed.start(c.id);
   // The portal dies hard and takes its child with it.
+  assert.equal(crashed.lastExit, undefined);
   process.kill(crashed.pid!, "SIGKILL");
   await until("the child exited", () => crashed.pid === undefined);
+  assert.deepEqual(crashed.lastExit, { code: null, signal: "SIGKILL" });
   assert.ok(existsSync(crashed.socketPath), "the crash removed the socket");
   assert.ok(existsSync(lock), "the crash removed the lock");
   assert.ok(isLink(resolve(dir, "Data/worlds", c.id)));

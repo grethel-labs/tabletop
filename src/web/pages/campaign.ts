@@ -56,6 +56,16 @@ function visible(web: Web, s: Session, id: string): Campaign | undefined {
   return c && canSee(personOf(s), c) ? c : undefined;
 }
 
+// The owner is a game master, or removed by the directory refresh once they left the group (R30,
+// R31). A removed owner who is in the group again can be set back to game master; that is the
+// only change a web edit makes to the owner.
+function ownerRow(c: Campaign, offered: Set<string>, nameOf: (uid: string) => string): Html {
+  const who = html`${nameOf(c.owner)} <span class="muted">(${c.owner})</span>`;
+  if (c.members[c.owner] !== "removed") return html`<tr><td>${who}</td><td>Owner, game master</td></tr>`;
+  if (!offered.has(c.owner)) return html`<tr><td>${who}</td><td>Owner, removed (not in the group)</td></tr>`;
+  return html`<tr><td>${who}</td><td>Owner, removed <label><input type="checkbox" name="m.${c.owner}" value="gm"> Set back to game master</label></td></tr>`;
+}
+
 // Names come from the picker, then from people.json, then the uid itself.
 function membersSection(v: Viewer, c: Campaign, manage: boolean, found: Picks | undefined, known: Person[] | undefined): Html {
   const picks = found && "people" in found ? found.people : undefined;
@@ -73,7 +83,7 @@ function membersSection(v: Viewer, c: Campaign, manage: boolean, found: Picks | 
   };
   return html`<form method="post" action="/campaigns/${c.id}">${csrfField(v)}<input type="hidden" name="members" value="1">
 <table><tbody>
-<tr><td>${nameOf(c.owner)} <span class="muted">(${c.owner})</span></td><td>Owner, game master</td></tr>
+${ownerRow(c, offered, nameOf)}
 ${picks
   .filter((p) => p.uid !== c.owner)
   .map(
@@ -111,17 +121,19 @@ ${canDelete(p, c)
 }
 
 // The members the form asks for. Only offered people change; someone taken off becomes "removed"
-// (Foundry blocks them), never dropped. undefined: a value that is not a role.
-function membersFrom(web: Web, req: FastifyRequest, c: Campaign, picks: Person[]): Record<string, Role> | undefined {
+// (Foundry blocks them), never dropped. For the owner a form may only ask for "gm" (back from
+// removed) or leave them out (stored role kept): only the directory removes an owner (R31), and
+// an owner is never a player. A string: why the form is refused.
+function membersFrom(web: Web, req: FastifyRequest, c: Campaign, picks: Person[]): Record<string, Role> | string {
   const next = new Map<string, Role>(Object.entries(c.members));
   for (const p of picks) {
-    if (p.uid === c.owner) continue;
     const want = web.field(req, `m.${p.uid}`);
     if (want === undefined) continue;
+    if (p.uid === c.owner && want !== "gm") return "Only the directory removes the owner, and the owner is never a player.";
     if (want === "gm" || want === "player") next.set(p.uid, want);
     else if (want === "none") {
       if (next.has(p.uid)) next.set(p.uid, "removed");
-    } else return undefined;
+    } else return "A role is game master, player or not a member.";
   }
   return Object.fromEntries(next);
 }
@@ -173,8 +185,9 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
       if (!fresh) return hidden(web, reply, s);
       if (!canManage(personOf(s), fresh)) return web.send(reply, 403, message("Refused", "Only game masters change a campaign.", viewer(s)));
       current = fresh;
-      members = membersFrom(web, req, current, found.people);
-      if (!members) return web.send(reply, 400, message("Bad request", "A role is game master, player or not a member.", viewer(s)));
+      const asked = membersFrom(web, req, current, found.people);
+      if (typeof asked === "string") return web.send(reply, 400, message("Bad request", asked, viewer(s)));
+      members = asked;
     }
 
     // No await from here to the write: nothing can change the campaign in between.
@@ -184,7 +197,7 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
     if (changed) {
       web.log(`campaign ${c.id}: members changed by ${s.uid}`);
       try {
-        await web.tables.memberChanged(c.id);
+        await web.tables.memberChanged(c.id, s.uid);
       } catch (e) {
         // The saved list stands; the world follows it at the next load or refresh.
         web.log(`campaign ${c.id}: updating the running world failed: ${e instanceof Error ? e.name : "error"}`);
@@ -199,10 +212,12 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
     const c = visible(web, s, req.params.id);
     if (!c) return hidden(web, reply, s);
     if (!canDelete(personOf(s), c)) return web.send(reply, 403, message("Refused", "Only the owner deletes a campaign.", viewer(s)));
-    if ((await web.tables.views()).some((t) => t.campaignId === c.id)) {
-      return web.send(reply, 409, message("Still loaded", "This campaign runs at a table. Unload it first.", viewer(s)));
-    }
-    web.campaigns.remove(c.id, new Date(web.clock()));
+    // Checked and removed under the tables' locks: a load under way finishes first, a later one
+    // finds the campaign gone. Another delete may have come first.
+    const removed = await web.tables.deleteIfUnloaded(c.id, () => {
+      if (web.campaigns.get(c.id)) web.campaigns.remove(c.id, new Date(web.clock()));
+    });
+    if (!removed) return web.send(reply, 409, message("Still loaded", "This campaign runs at a table. Unload it first.", viewer(s)));
     web.log(`campaign ${c.id}: deleted by ${s.uid}`);
     return reply.redirect("/", 303);
   });
