@@ -61,6 +61,23 @@ the logs. From there the admin can:
 A table shows **Not ready yet** and loads nothing until the release, the dnd5e system and
 its license are ready.
 
+**License states** on `/admin` and in `ctl status`: no key yet, key applied (EULA not
+signed), signed, and two that keep a table off without stopping the portal:
+
+- `duplicate-key`: the settings name the same key (spaces, dashes and case aside) for an
+  earlier table too. The first table with that key runs; this one stays off.
+- `key-changed`: the key in the settings is not the one the table's license was signed
+  for. The table does not start until the admin uses **Reset license** on `/admin`, with
+  the table free: the old `license.json` goes to the trash, the new key is applied and
+  signed under the accepted license agreement, and the audit log records it.
+
+**Running worlds.** When the portal cannot update the users of a running world (live
+sync), the table shows a warning on `/admin` and in `ctl status` until a later update
+works.
+
+**Sessions.** A new admin password signs the admin out. People who leave the group are
+signed out at the next membership check.
+
 **Campaigns.** A deleted campaign goes to the trash and is removed after 30 days; the
 portal checks at start and daily. A campaign's owner who leaves the group is shown as
 "removed" and blocked in Foundry, but stays the owner: only the Directory check removes an
@@ -80,6 +97,7 @@ OpsTend: `node dist/ctl.js status|unload-all` beside the portal.
 | [`integration/opstend/`](integration/opstend/) | the OpsTend adapter, one service `portal` with `uses: directory` |
 | [`bin/service`](bin/service) | the host installer for Debian 13 under systemd ([install-host.md](docs/install-host.md)) |
 | [`scripts/`](scripts/) | the host bundle, the LXC template and VM image builds, and the CI trials of each |
+| [`docs/tried.md`](docs/tried.md) | what of the portal was tried on the real Foundry, and what was not |
 | [`docs/delivery-tried.md`](docs/delivery-tried.md) | what of the delivery was tried live on Proxmox, and what was not |
 | [`.github/workflows/`](.github/workflows/) | checks on every pull request, releases by label ([releasing.md](docs/releasing.md)) |
 
