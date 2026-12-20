@@ -120,8 +120,8 @@ function recordHeaders(server) {
   const record = (kind) => (req) => {
     const { cookie, ...headers } = req.headers;
     const names = (cookie ?? "").split(";").map((p) => p.split("=")[0].trim()).filter(Boolean);
-    const path = new URL(req.url, "http://fake").pathname;
-    log("info", `fake-headers ${kind} ${req.method} ${path} ${JSON.stringify({ ...headers, "cookie-names": names })}`);
+    // The request target exactly as it arrived, JSON-quoted.
+    log("info", `fake-headers ${kind} ${req.method} ${JSON.stringify(req.url)} ${JSON.stringify({ ...headers, "cookie-names": names })}`);
   };
   server.on("request", record("http"));
   server.on("upgrade", record("upgrade"));

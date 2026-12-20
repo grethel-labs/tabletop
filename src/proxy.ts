@@ -26,11 +26,25 @@ const ROUTE = /^\/play\/([1-9]\d{0,3})(?=[/?]|$)/;
 const BLOCKED = new Set(["join", "setup", "auth", "license"]);
 const FORWARDED = /^(x-forwarded-.*|forwarded|x-real-ip)$/;
 
-type Gate = { n: number; socketPath: string } | { status: 400 | 403 | 404; text: string };
+type Gate = { n: number; socketPath: string; url: string } | { status: 400 | 403 | 404; text: string };
 
-// The first path segment after the prefix as Foundry's router may see it: decoded, without dot
-// segments or empty ones, lower case (Express matches routes ignoring case). undefined: the path
-// cannot be decoded or climbs above the prefix.
+// The request target as http-proxy-3 forwards it: it rebuilds the path with WHATWG URL parsing,
+// which drops a fragment, turns "\" into "/", strips tab and newlines and resolves dot segments,
+// also "%2e%2e". The gate checks this string and the proxy forwards it unchanged. undefined: a
+// fragment (browsers never send one) or a target WHATWG cannot read as a path.
+function canonical(raw: string): string | undefined {
+  if (raw.includes("#") || !raw.startsWith("/") || raw.startsWith("//")) return undefined;
+  try {
+    const u = new URL(raw, "http://base.invalid");
+    return u.origin === "http://base.invalid" ? `${u.pathname}${u.search}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The first path segment after the prefix as Foundry may see it: decoded (its static files are),
+// without dot segments or empty ones, lower case (Express matches routes ignoring case).
+// undefined: the path cannot be decoded or climbs above the prefix.
 function firstSegment(rest: string): string | undefined {
   let path: string;
   try {
@@ -69,9 +83,15 @@ export function attachProxy(server: http.Server, deps: ProxyDeps): { close(): vo
     } else res?.destroy();
   });
 
+  // undefined: not a /play request. A target whose raw and canonical forms do not name the same
+  // table (a fragment, a climb above the prefix, "/play/1\x") is refused with 400.
   const gate = (req: IncomingMessage): Gate | undefined => {
-    const m = ROUTE.exec(req.url ?? "");
-    if (!m) return undefined;
+    const raw = req.url ?? "";
+    const url = canonical(raw);
+    const r = ROUTE.exec(raw);
+    const m = url === undefined ? null : ROUTE.exec(url);
+    if (!r && !m) return undefined;
+    if (!r || !m || url === undefined || r[1] !== m[1]) return refusal(400);
     const n = Number(m[1]);
     const s = deps.session(req.headers.cookie);
     if (!s) return refusal(403);
@@ -79,13 +99,13 @@ export function attachProxy(server: http.Server, deps: ProxyDeps): { close(): vo
     const campaignId = deps.tables.loaded(n);
     const c = campaignId === undefined ? undefined : deps.campaigns.get(campaignId);
     if (!canPlay(p, { n, campaignId, users: 0 }, c)) return refusal(403);
-    const segment = firstSegment((req.url ?? "").slice(m[0].length));
+    const segment = firstSegment(url.slice(m[0].length));
     if (segment === undefined) return refusal(400);
     if (BLOCKED.has(segment) && !(p.admin && segment === "setup")) return refusal(403);
     const table = deps.tables.table(n);
     if (!table) return refusal(404);
     tableOf.set(req, n);
-    return { n, socketPath: table.socketPath };
+    return { n, socketPath: table.socketPath, url };
   };
 
   // What Foundry gets: never x-admin-* or the portal's own cookies; forwarded headers only from
@@ -114,6 +134,7 @@ export function attachProxy(server: http.Server, deps: ProxyDeps): { close(): vo
       return;
     }
     if ("status" in g) return void plain(res, g.status, g.text);
+    req.url = g.url;
     clean(req);
     // Foundry sets its cookies on Path=/: each table's go under its own prefix, so two tables in
     // one browser keep their own "session".
@@ -123,6 +144,7 @@ export function attachProxy(server: http.Server, deps: ProxyDeps): { close(): vo
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const g: Gate = gate(req) ?? { status: 404, text: "Not found." };
     if ("status" in g) return void refuseUpgrade(socket, g.status, g.text);
+    req.url = g.url;
     clean(req);
     // No idle timeout on an upgraded connection; Foundry pings every 20 s.
     (socket as Socket).setTimeout(0);
@@ -145,10 +167,14 @@ function plain(res: ServerResponse, status: number, text: string): void {
   res.end(`${text}\n`);
 }
 
+// After an upgrade the socket is half-open capable and has no timeout: a client that never sends
+// its FIN would keep it. The refusal is written, then the socket is destroyed.
 function refuseUpgrade(socket: Duplex, status: number, text: string): void {
   const body = `${text}\n`;
+  socket.on("error", () => socket.destroy());
   socket.end(
     `HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n` +
       `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    () => socket.destroy(),
   );
 }

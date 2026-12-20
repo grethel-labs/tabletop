@@ -4,6 +4,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -165,20 +166,58 @@ async function start(n: number, c: Campaign): Promise<void> {
   tables.set(n, { table, campaignId: c.id });
 }
 
-// The headers the fake on table n logged for the request that carried x-test-mark: mark. Its log
-// arrives over a pipe, so the line may come a moment after the answer.
-async function reached(n: number, mark: string): Promise<Record<string, unknown>> {
+// The requests that reached the fake on table n: the target exactly as forwarded, and the headers.
+function arrivals(n: number): { target: string; headers: Record<string, unknown> }[] {
+  const out = [];
+  for (const line of tables.get(n)!.table.log(1_000)) {
+    const m = /fake-headers \S+ \S+ ("(?:[^"\\]|\\.)*") (\{.*\})$/.exec(line);
+    if (m) out.push({ target: JSON.parse(m[1]!) as string, headers: JSON.parse(m[2]!) as Record<string, unknown> });
+  }
+  return out;
+}
+
+// The request to table n that carried x-test-mark: mark. The fake's log arrives over a pipe, so
+// the line may come a moment after the answer.
+async function arrival(n: number, mark: string): Promise<{ target: string; headers: Record<string, unknown> }> {
   const deadline = Date.now() + 5_000;
   for (;;) {
-    for (const line of tables.get(n)!.table.log(1_000)) {
-      const m = /fake-headers \S+ \S+ \S+ (\{.*\})$/.exec(line);
-      if (!m) continue;
-      const headers = JSON.parse(m[1]!) as Record<string, unknown>;
-      if (headers["x-test-mark"] === mark) return headers;
-    }
+    const found = arrivals(n).find((a) => a.headers["x-test-mark"] === mark);
+    if (found) return found;
     if (Date.now() > deadline) return assert.fail(`no request marked ${mark} reached table ${n}`);
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+const reached = async (n: number, mark: string): Promise<Record<string, unknown>> => (await arrival(n, mark)).headers;
+
+const UPGRADE_HEADERS = {
+  connection: "Upgrade",
+  upgrade: "websocket",
+  "sec-websocket-version": "13",
+  "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+};
+
+// A request written byte for byte on a raw socket, so the client normalizes nothing (fetch and
+// http.request would). Gives the status the portal answered with, or 0 if it only closed.
+function rawRequest(at: Portal, target: string, headers: Record<string, string>): Promise<number> {
+  const { port } = at.app.server.address() as AddressInfo;
+  return new Promise((done) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let data = "";
+    socket.setEncoding("latin1");
+    socket.on("data", (d: string) => {
+      data += d;
+      const m = /^HTTP\/1\.1 (\d{3})/.exec(data);
+      if (m) {
+        socket.destroy();
+        done(Number(m[1]));
+      }
+    });
+    socket.on("error", () => done(0));
+    socket.on("close", () => done(0));
+    const lines = [`GET ${target} HTTP/1.1`, `Host: 127.0.0.1:${port}`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`)];
+    socket.write(`${lines.join("\r\n")}\r\n\r\n`, "latin1");
+  });
 }
 
 // An upgrade request: the status line the portal answered with (101 when it went through).
@@ -338,9 +377,9 @@ test("joining table 1 and then table 2 keeps both sessions in one jar", { timeou
 test("Foundry's join, setup, auth and license pages are closed to players; the admin reaches only setup", { timeout: 30_000 }, async () => {
   const { jar, csrf } = signedIn(carol);
   assert.equal((await join(portal, jar, csrf, x)).status, 303);
-  for (const path of ["setup", "join", "auth", "license", "Setup", "JOIN/", "%73etup", "x/../setup", "/setup", "setup?x=1"]) {
+  for (const path of ["setup", "join", "auth", "license", "Setup", "JOIN/", "setup?x=1"]) {
     const res = await jar.fetch(`${portal.origin}/play/1/${path}`);
-    assert.ok([400, 403].includes(res.status), `/play/1/${path} answered ${res.status} for a player`);
+    assert.equal(res.status, 403, `/play/1/${path} answered ${res.status} for a player`);
   }
   const post = await jar.fetch(`${portal.origin}/play/1/join`, {
     method: "POST",
@@ -356,6 +395,94 @@ test("Foundry's join, setup, auth and license pages are closed to players; the a
   assert.equal(setup.headers.get("location"), "/play/1/join");
   for (const path of ["join", "auth", "license"]) {
     assert.equal((await admin.jar.fetch(`${portal.origin}/play/1/${path}`)).status, 403, `${path} for the admin`);
+  }
+});
+
+// Request targets the HTTP parser takes but WHATWG URL parsing (which http-proxy-3 uses to build
+// the forwarded path) rewrites: fragments, backslashes, tab and CR, encoded dots, repeated
+// slashes, and climbs above the prefix.
+const SNEAKY = [
+  "/play/1/setup#x",
+  "/play/1/join#",
+  "/play/1/license#/",
+  "/play/1/Setup#",
+  "/play/1/auth#?a=1",
+  "/play/1/x/../setup",
+  "/play/1/x\\..\\setup",
+  "/play/1/\\setup",
+  "/play/1/se\ttup",
+  "/play/1/set\rup",
+  "/play/1/%2e%2e/1/setup",
+  "/play/1/.%2e/1/join",
+  "/play/1/..%2fsetup",
+  "/play/1/x/..%2f..%2fsetup",
+  "/play/1//setup",
+  "/play/1/%73etup",
+  "/play/1/SETUP/",
+  "/play/1/..",
+  "/play/1/%2e%2e/2/game",
+  "/play/1/x/../../2/game",
+  "/play/1/../../setup",
+];
+
+test("a player gets 400 or 403 for every disguised Foundry page, and the table sees none of them", { timeout: 30_000 }, async () => {
+  const { jar, csrf } = signedIn(carol);
+  assert.equal((await join(portal, jar, csrf, x)).status, 303);
+  const cookie = jar.header(`${portal.origin}/play/1/game`);
+  for (const [i, target] of SNEAKY.entries()) {
+    const status = await rawRequest(portal, target, { cookie, "x-test-mark": `sneaky-http-${i}`, connection: "close" });
+    assert.ok([400, 403].includes(status), `GET ${JSON.stringify(target)} answered ${status} for a player`);
+    const up = await rawRequest(portal, target, { cookie, "x-test-mark": `sneaky-upgrade-${i}`, ...UPGRADE_HEADERS });
+    assert.ok([400, 403].includes(up), `upgrade ${JSON.stringify(target)} answered ${up} for a player`);
+  }
+  // A last request that does reach the table: once it is in the log, every earlier one would be.
+  assert.equal(await rawRequest(portal, "/play/1/game", { cookie, "x-test-mark": "sneaky-done", connection: "close" }), 200);
+  await arrival(1, "sneaky-done");
+  for (const n of [1, 2]) {
+    const sneaked = arrivals(n).filter((a) => String(a.headers["x-test-mark"]).startsWith("sneaky-") && a.headers["x-test-mark"] !== "sneaky-done");
+    assert.deepEqual(sneaked.map((a) => `${a.headers["x-test-mark"]} ${a.target}`), [], `table ${n} saw disguised requests`);
+  }
+});
+
+test("the proxy forwards exactly the path it checked", { timeout: 30_000 }, async () => {
+  const { jar, csrf } = signedIn(carol);
+  assert.equal((await join(portal, jar, csrf, x)).status, 303);
+  const cookie = jar.header(`${portal.origin}/play/1/game`);
+  const cases: [string, string][] = [
+    ["/play/1/x/../game", "/play/1/game"],
+    ["/play/1/./game?a=1", "/play/1/game?a=1"],
+    ["/play/1/x\\..\\game", "/play/1/game"],
+    ["/play/1/%2e/game", "/play/1/game"],
+  ];
+  for (const [i, [target, forwarded]] of cases.entries()) {
+    assert.equal(await rawRequest(portal, target, { cookie, "x-test-mark": `exact-${i}`, connection: "close" }), 200, target);
+    assert.equal((await arrival(1, `exact-${i}`)).target, forwarded, `${JSON.stringify(target)} was forwarded differently`);
+  }
+});
+
+test("a refused upgrade from a silent client is closed by the portal", { timeout: 30_000 }, async () => {
+  const lone = await listen();
+  const { port } = lone.app.server.address() as AddressInfo;
+  const connections = (): Promise<number> => new Promise((ok, fail) => lone.app.server.getConnections((e, c) => (e ? fail(e) : ok(c))));
+  for (const target of ["/play/1/socket.io/?EIO=4&transport=websocket", "/nowhere", "/play/1/setup#x"]) {
+    // allowHalfOpen: the client never answers the portal's FIN with its own.
+    const socket = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true });
+    let answer = "";
+    socket.setEncoding("latin1");
+    socket.on("data", (d: string) => (answer += d));
+    socket.on("error", () => undefined);
+    try {
+      await new Promise<void>((ok) => socket.once("connect", () => ok()));
+      const headers = Object.entries(UPGRADE_HEADERS).map(([k, v]) => `${k}: ${v}`).join("\r\n");
+      socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers}\r\n\r\n`);
+      const deadline = Date.now() + 1_000;
+      while ((await connections()) > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      assert.equal(await connections(), 0, `the refused upgrade on ${target} still holds its connection`);
+      assert.match(answer, /^HTTP\/1\.1 40[034] /, `no refusal written for ${target}`);
+    } finally {
+      // Never leave the connection to the portal's close, which would wait for it.
+      socket.destroy();
+    }
   }
 });
 
