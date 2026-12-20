@@ -19,7 +19,7 @@ uses:
 
 services:
   - name: portal
-    image: ghcr.io/grethel-labs/tabletop:unreleased
+    image: ghcr.io/grethel-labs/tabletop:0.1.0@sha256:1490a877f44f6d927e65b17d135ea5022b431c656f6a7fe348b72917c81adc39
     ports:
       # Plain HTTP. The owner publishes it under a host name with Settings → Public
       # access (address ranges, optional sign-in); the entry speaks HTTPS.

@@ -189,9 +189,12 @@ describe("the adapter of a release (scripts/release-adapter.sh)", () => {
   });
 
   it("fails when the image is not tabletop's or is there twice", () => {
-    const other = raw.replace("tabletop:unreleased", "other:unreleased");
+    // main holds :unreleased before the first release, the last released image after it.
+    const line = raw.match(/^    image: ghcr\.io\/grethel-labs\/tabletop[:@]\S+$/m)?.[0];
+    assert.ok(line, "main's adapter has no tabletop image line");
+    const other = raw.replace(line, line.replace("/tabletop", "/other"));
     assert.equal(run(["0.0.0", ref], other).status, 1);
-    const twice = `${raw}\n    image: ghcr.io/grethel-labs/tabletop:unreleased\n`;
+    const twice = `${raw}\n${line}\n`;
     assert.equal(run(["0.0.0", ref], twice).status, 1);
   });
 });
