@@ -24,6 +24,21 @@ const LICENSE: Record<TableSetup["license"], string> = {
   "duplicate-key": "Its key in the settings is an earlier table's too; one key runs one table, so this one stays off",
 };
 
+// The license state as a badge; the long states also say why, under it.
+const LICENSE_BADGE: Record<TableSetup["license"], [string, string]> = {
+  none: ["", "No key"],
+  "needs-eula": ["warn", "Needs EULA"],
+  signed: ["ok", "Signed"],
+  "key-changed": ["bad", "Key changed"],
+  "duplicate-key": ["bad", "Duplicate key"],
+};
+
+function licenseCell(state: TableSetup["license"]): Html {
+  const [kind, label] = LICENSE_BADGE[state];
+  const why = state === "signed" ? "" : html`<span class="why">${LICENSE[state]}</span>`;
+  return html`<span class="badge${kind ? ` ${kind}` : ""}">${label}</span>${why}`;
+}
+
 // A byte count as the admin reads it: "1 GiB", "256 MiB" or "1000 bytes".
 function bytes(n: number): string {
   if (n % 2 ** 30 === 0) return `${n / 2 ** 30} GiB`;
@@ -32,13 +47,13 @@ function bytes(n: number): string {
 }
 
 function step(s: Step): Html | string {
-  if (s.state === "ok") return "Installed";
-  if (s.state === "pending") return "Under way";
-  return html`Failed: ${s.error ?? "no reason given"}`;
+  if (s.state === "ok") return html`<span class="badge ok">Installed</span>`;
+  if (s.state === "pending") return html`<span class="badge warn">Under way</span>`;
+  return html`<span class="badge bad">Failed</span><span class="why">${s.error ?? "no reason given"}</span>`;
 }
 
 function tail(lines: string[]): Html {
-  return lines.length > 0 ? html`<pre>${lines.join("\n")}</pre>` : html`<p class="muted">No lines yet.</p>`;
+  return lines.length > 0 ? html`<pre class="log">${lines.join("\n")}</pre>` : html`<p class="muted">No lines yet.</p>`;
 }
 
 // license.html as plain text: its own markup never reaches the page.
@@ -96,57 +111,75 @@ export function adminRoutes(app: FastifyInstance, web: Web): void {
     const table = (t: (typeof views)[number]): Html => {
       const setup = st.tables.find((x) => x.n === t.n);
       const license = setup
-        ? html`${LICENSE[setup.license]}${setup.signing ? " (under way)" : ""}${setup.error ? html`<br><span class="muted">${setup.error}</span>` : ""}`
+        ? html`${licenseCell(setup.license)}${setup.signing ? html` <span class="badge warn">Signing</span>` : ""}${setup.error ? html`<br><span class="muted">${setup.error}</span>` : ""}`
         : "";
-      const name = t.campaignId ? (title.get(t.campaignId) ?? t.campaignId) : html`<span class="muted">${t.blocked ? BLOCKED[t.blocked] : "Free"}</span>`;
+      const name = t.campaignId
+        ? (title.get(t.campaignId) ?? t.campaignId)
+        : t.blocked
+          ? html`<span class="badge warn">${BLOCKED[t.blocked]}</span>`
+          : html`<span class="badge free">Free</span>`;
       const what = setup?.warning ? html`${name}<br><span class="notice">${setup.warning}</span>` : name;
       const unload = t.campaignId
         ? html`<form method="post" action="/admin/tables/${t.n}/unload" class="inline">${csrfField(v)}<button class="danger">Unload</button></form>`
         : setup?.license === "key-changed"
           ? html`<form method="post" action="/admin/tables/${t.n}/license-reset" class="inline">${csrfField(v)}<button class="danger">Reset license</button></form>`
           : "";
-      return html`<tr><td>Table ${t.n}</td><td>${license}</td><td>${what}</td><td>${t.users} connected</td><td>${unload}</td></tr>`;
+      return html`<tr><td>Table ${t.n}</td><td>${license}</td><td>${what}</td><td><span class="badge${t.users > 0 ? " live" : ""}">${t.users} connected</span></td><td>${unload}</td></tr>`;
     };
     const body = html`<h1>Admin</h1>
+<section class="card">
 <p>Sign-in methods: ${methods}.</p>
+</section>
+<section class="card">
 <h2>Foundry</h2>
 <table><tbody>
 <tr><td>Release ${st.version}</td><td>${step(st.release)}</td></tr>
 <tr><td>dnd5e system</td><td>${step(st.dnd5e)}</td></tr>
 <tr><td>License agreement (EULA)</td><td>${st.eula
-  ? html`Accepted by ${st.eula.by} on ${st.eula.at}`
-  : html`Not accepted.${st.release.state === "ok" ? html` <a href="/admin/eula">Read it and accept it</a>; tables are signed after that.` : ""}`}</td></tr>
+  ? html`<span class="badge ok">Accepted</span><span class="why">Accepted by ${st.eula.by} on ${st.eula.at}</span>`
+  : html`<span class="badge warn">Not accepted</span>${st.release.state === "ok" ? html`<span class="why"><a href="/admin/eula">Read it and accept it</a>; tables are signed after that.</span>` : ""}`}</td></tr>
 </tbody></table>
 ${st.release.state === "failed"
   ? html`<form method="post" action="/admin/release" enctype="multipart/form-data">${csrfField(v)}
 <label>Upload the Foundry ${st.version} zip (Node.js) instead <input type="file" name="zip" accept=".zip,application/zip" required></label>
-<button>Upload</button></form>`
+<button class="primary">Upload</button></form>`
   : ""}
+</section>
+<section class="card">
 <h2>Tables</h2>
 ${views.length > 0
   ? html`<table><thead><tr><th>Table</th><th>License</th><th>Campaign</th><th>Users</th><th></th></tr></thead>
 <tbody>${views.map(table)}</tbody></table>`
   : html`<p class="muted">No tables: the portal has no license keys.</p>`}
+</section>
+<section class="card">
 <h2>Modules</h2>
 ${st.modules.length > 0
   ? html`<table><tbody>${st.modules.map((m) => html`<tr><td>${m.id}</td><td>${m.version}</td></tr>`)}</tbody></table>`
   : html`<p class="muted">No modules.</p>`}
-<form method="post" action="/admin/modules">${csrfField(v)}
+<form method="post" action="/admin/modules" class="row">${csrfField(v)}
 <label>Manifest URL <input type="url" name="url" required placeholder="https://github.com/.../module.json"></label>
-<button>Install</button></form>
+<button class="primary">Install</button></form>
+</section>
+<section class="card">
 <h2>Directory</h2>
 <p>${refresh}</p>
+</section>
+<section class="card">
 <h2>Campaigns</h2>
 ${campaigns.length > 0
   ? html`<table><tbody>${campaigns.map(
       (c) => html`<tr><td><a href="/campaigns/${c.id}">${c.title}</a></td><td>owner ${c.owner}</td><td>${Object.values(c.members).filter((r) => r !== "removed").length} members</td></tr>`,
     )}</tbody></table>`
   : html`<p class="muted">No campaigns.</p>`}
+</section>
+<section class="card">
 <h2>Logs</h2>
 <h3>Portal</h3>
 ${tail(web.admin.log())}
 ${views.map((t) => html`<h3>Table ${t.n}</h3>
-${tail(web.admin.tableLog(t.n))}`)}`;
+${tail(web.admin.tableLog(t.n))}`)}
+</section>`;
     return web.send(reply, 200, document("Admin", body, v));
   });
 
@@ -160,14 +193,16 @@ ${tail(web.admin.tableLog(t.n))}`)}`;
     }
     const accepted = web.admin.status().eula;
     const body = html`<h1>Foundry's license agreement</h1>
+<section class="card">
 <p>Foundry asks the owner to accept this agreement. Once you accept it, the portal signs every table's license.</p>
 <div class="eula">${asText(text)}</div>
 ${accepted
   ? html`<p>Accepted by ${accepted.by} on ${accepted.at}.</p>`
   : html`<form method="post" action="/admin/eula">${csrfField(v)}
 <input type="hidden" name="sha256" value="${createHash("sha256").update(text).digest("hex")}">
-<button>I accept the agreement</button></form>`}
-<p><a href="/admin">Back</a></p>`;
+<button class="primary">I accept the agreement</button></form>`}
+<p><a href="/admin">Back</a></p>
+</section>`;
     return web.send(reply, 200, document("License agreement", body, v));
   });
 

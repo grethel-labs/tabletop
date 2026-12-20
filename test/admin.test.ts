@@ -415,16 +415,16 @@ test("the admin page shows licenses, tables, the last refresh and its error, and
     assert.equal(res.statusCode, 200);
     const page = res.body;
     assert.match(page, /Release 14\.371.*Installed/s);
-    assert.match(page, /<td>Table 1<\/td><td>Signed<\/td><td>Lost &lt;Mine&gt;<\/td><td>0 connected<\/td>/);
-    assert.match(page, /<td>Table 2<\/td><td>Signed<\/td><td><span class="muted">Free<\/span><\/td>/);
-    assert.match(page, /<td>Table 3<\/td><td>Signed<\/td><td><span class="muted">Not enough memory<\/span><\/td>/);
+    assert.match(page, /<td>Table 1<\/td><td><span class="badge ok">Signed<\/span><\/td><td>Lost &lt;Mine&gt;<\/td><td><span class="badge">0 connected<\/span><\/td>/);
+    assert.match(page, /<td>Table 2<\/td><td><span class="badge ok">Signed<\/span><\/td><td><span class="badge free">Free<\/span><\/td>/);
+    assert.match(page, /<td>Table 3<\/td><td><span class="badge ok">Signed<\/span><\/td><td><span class="badge warn">Not enough memory<\/span><\/td>/);
     assert.match(page, /Last membership refresh: 20\d\d-[^<]*\. Error: the directory cannot be reached: connect ECONNREFUSED/);
     assert.match(page, /marker-249\./);
     assert.match(page, /marker-051\./);
     assert.doesNotMatch(page, /marker-050\./, "more than 200 portal lines");
     assert.match(page, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
     assert.doesNotMatch(page, /<script>alert/);
-    assert.match(page, /<h3>Table 1<\/h3>\s*<pre>[^<]*Foundry Virtual Tabletop - Version 14 Build 371 \(fake\)/);
+    assert.match(page, /<h3>Table 1<\/h3>\s*<pre class="log">[^<]*Foundry Virtual Tabletop - Version 14 Build 371 \(fake\)/);
     for (const secret of [SECRETS.adminPassword, SECRETS.portalKey, SECRETS.bindPassword, ...SECRETS.licenseKeys]) {
       assert.ok(!page.includes(secret), "the admin page shows a secret");
     }
@@ -505,7 +505,7 @@ test("a license key changed in the settings: the table never starts, /admin and 
 
   const admin = await signInAdmin(s.app);
   const page = (await get(s.app, admin, "/admin")).body;
-  assert.match(page, /<td>Table 1<\/td><td>The key in the settings changed/);
+  assert.match(page, /<td>Table 1<\/td><td><span class="badge bad">Key changed<\/span><span class="why">The key in the settings changed/);
   assert.match(page, /action="\/admin\/tables\/1\/license-reset"/);
   assert.doesNotMatch(page, /action="\/admin\/tables\/2\/license-reset"/);
   for (const secret of ["ZZZZZZZZZZZZZZZZZZZZZZZ9", ...SECRETS.licenseKeys]) assert.ok(!page.includes(secret), "the admin page shows a key");
@@ -559,7 +559,7 @@ test("a key that repeats an earlier table's leaves the later table off: never gi
 
   const admin = await signInAdmin(s.app);
   const page = (await get(s.app, admin, "/admin")).body;
-  assert.match(page, /<td>Table 3<\/td><td>Its key in the settings is an earlier table&#39;s too; one key runs one table, so this one stays off/);
+  assert.match(page, /<td>Table 3<\/td><td><span class="badge bad">Duplicate key<\/span><span class="why">Its key in the settings is an earlier table&#39;s too; one key runs one table, so this one stays off/);
   assert.doesNotMatch(page, /license-reset/);
   for (const secret of [k1, k2, repeat]) assert.ok(!page.includes(secret), "the admin page shows a key");
   assert.equal((await post(s.app, admin, "/admin/tables/3/license-reset")).statusCode, 409);

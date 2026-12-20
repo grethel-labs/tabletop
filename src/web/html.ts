@@ -59,7 +59,7 @@ export function document(title: string, body: Html, viewer?: Viewer): Html {
     ? html`<nav>
   <a href="/">Home</a>${viewer.admin ? html` <a href="/admin">Admin</a>` : ""}
   <span class="who">${viewer.name}</span>
-  <form method="post" action="/signout" class="inline">${csrfField(viewer)}<button>Sign out</button></form>
+  <form method="post" action="/signout" class="inline">${csrfField(viewer)}<button class="ghost">Sign out</button></form>
 </nav>`
     : "";
   return html`<!DOCTYPE html>
@@ -72,7 +72,7 @@ export function document(title: string, body: Html, viewer?: Viewer): Html {
 ${raw(BRAND_HEAD)}
 </head>
 <body>
-<header>${raw(BRAND_LOGO)}${nav}</header>
+<header${viewer ? "" : raw(' class="bare"')}>${raw(BRAND_LOGO)}${nav}</header>
 <main>
 ${body}
 </main>
@@ -101,5 +101,5 @@ export function withBrand(page: string, brand: Brand): string {
 
 // A page that only says something, with a way back.
 export function message(title: string, text: string, viewer?: Viewer): Html {
-  return document(title, html`<h1>${title}</h1><p>${text}</p><p><a href="/">Back</a></p>`, viewer);
+  return document(title, html`<section class="card message"><h1>${title}</h1><p>${text}</p><p><a href="/">Back</a></p></section>`, viewer);
 }

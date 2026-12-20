@@ -165,7 +165,7 @@ test("a release that cannot be downloaded is a state: /healthz answers, the proc
   try {
     assert.equal((await healthy(r, f.port)).status, 200);
     const { browser } = await signInAdmin(`http://127.0.0.1:${f.port}`);
-    await until("the release step failed", async () => /Failed: foundry_username and foundry_password are not set/.test(await (await browser.fetch("/admin")).text()));
+    await until("the release step failed", async () => /Failed<\/span><span class="why">foundry_username and foundry_password are not set/.test(await (await browser.fetch("/admin")).text()));
     await new Promise((ok) => setTimeout(ok, 2_000));
     assert.equal(r.child.exitCode, null, "main stopped");
     r.child.kill("SIGTERM");

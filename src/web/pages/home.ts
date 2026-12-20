@@ -9,18 +9,20 @@ import { BLOCKED, noticeOf, personOf, ROLE_NAMES, viewer, type Web } from "../co
 function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Html {
   const role = Object.hasOwn(c.members, p.uid) ? ROLE_NAMES[c.members[p.uid]!] : undefined;
   const at = views.find((t) => t.campaignId === c.id);
-  const where = at ? html`Table ${at.n}, ${at.users} playing` : html`<span class="muted">Not loaded</span>`;
+  const where = at
+    ? html`<span class="badge ${at.users > 0 ? "live" : "free"}">Table ${at.n}, ${at.users} playing</span>`
+    : html`<span class="badge">Not loaded</span>`;
   const usable = views.filter((t) => t.campaignId !== undefined || t.blocked === undefined);
   // The picker starts on the first free table; with none free the browser shows the first one.
   const free = usable.find((t) => t.campaignId === undefined)?.n;
   const action = at
     ? p.admin
       ? ""
-      : html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button>Join</button></form>`
+      : html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button class="primary">Join</button></form>`
     : usable.length > 0
       ? html`<form method="post" action="/campaigns/${c.id}/load" class="inline">${csrfField(v)}
 <select name="table" aria-label="Table">${usable.map((t) => html`<option value="${t.n}"${t.n === free ? html` selected` : ""}>Table ${t.n}${t.campaignId ? " (in use)" : ""}</option>`)}</select>
-<button>Load</button></form>`
+<button class="primary">Load</button></form>`
       : "";
   return html`<tr><td><a href="/campaigns/${c.id}">${c.title}</a></td><td>${role ?? (p.admin ? "Admin" : "")}</td><td>${where}</td><td>${action}</td></tr>`;
 }
@@ -28,7 +30,7 @@ function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Htm
 // A table shows a campaign's title only to someone who may see that campaign.
 function tableRow(p: Person, v: Viewer, t: TableView, c: Campaign | undefined): Html {
   const what = !t.campaignId
-    ? html`<span class="muted">${t.blocked ? BLOCKED[t.blocked] : "Free"}</span>`
+    ? t.blocked ? html`<span class="badge warn">${BLOCKED[t.blocked]}</span>` : html`<span class="badge free">Free</span>`
     : c && canSee(p, c)
       ? html`<a href="/campaigns/${c.id}">${c.title}</a>`
       : "Another campaign";
@@ -36,7 +38,7 @@ function tableRow(p: Person, v: Viewer, t: TableView, c: Campaign | undefined): 
     t.campaignId && canUnload(p, t, c)
       ? html`<form method="post" action="/tables/${t.n}/unload" class="inline">${csrfField(v)}<button>Unload</button></form>`
       : "";
-  return html`<tr><td>Table ${t.n}</td><td>${what}</td><td>${t.users} connected</td><td>${unload}</td></tr>`;
+  return html`<tr><td>Table ${t.n}</td><td>${what}</td><td><span class="badge${t.users > 0 ? " live" : ""}">${t.users} connected</span></td><td>${unload}</td></tr>`;
 }
 
 export function homeRoutes(app: FastifyInstance, web: Web): void {
@@ -50,22 +52,28 @@ export function homeRoutes(app: FastifyInstance, web: Web): void {
     const byId = new Map(all.map((c) => [c.id, c]));
     const mine = all.filter((c) => canSee(p, c));
     const notice = noticeOf(req.query);
-    const body = html`${notice ? html`<p class="notice">${notice}</p>
+    const body = html`${notice ? html`<p class="notice info">${notice}</p>
 ` : ""}<h1>Campaigns</h1>
+<section class="card">
 ${mine.length > 0
   ? html`<table><thead><tr><th>Title</th><th>Role</th><th>Where</th><th></th></tr></thead>
 <tbody>${mine.map((c) => campaignRow(p, v, c, views))}</tbody></table>`
   : html`<p class="muted">No campaigns yet.</p>`}
+</section>
+<section class="card">
 <h2>Tables</h2>
 ${views.length > 0
   ? html`<table><tbody>${views.map((t) => tableRow(p, v, t, t.campaignId ? byId.get(t.campaignId) : undefined))}</tbody></table>`
   : html`<p class="muted">No tables: the portal has no license keys.</p>`}
+</section>
 ${p.admin
   ? ""
-  : html`<h2>New campaign</h2>
-<form method="post" action="/campaigns">${csrfField(v)}
+  : html`<section class="card">
+<h2>New campaign</h2>
+<form method="post" action="/campaigns" class="row">${csrfField(v)}
 <label>Title <input name="title" maxlength="100" required></label>
-<button>Create</button></form>`}`;
+<button class="primary">Create</button></form>
+</section>`}`;
     return web.send(reply, 200, document("Home", body, v));
   });
 
