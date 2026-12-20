@@ -26,6 +26,13 @@ built portal, without Foundry. Nothing has run on a fleet yet.
 [Container](docs/container.md) · [Design](docs/design-delivery.md) ·
 [Releasing](docs/releasing.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/06-campaigns-dark.png">
+    <img src="docs/screenshots/02-campaigns.png" alt="The campaign list: three campaigns, one playing on table 1 with a Join button, the others with a table picker and Load; below, the tables and a form for a new campaign" width="800">
+  </picture>
+</p>
+
 ## What it is for
 
 - **Sign in with the fleet's account.** By password against the Directory (FreeIPA,
@@ -87,6 +94,17 @@ again, nothing more.
 **From OpsTend**, two actions talk to the running portal: **Show the tables** (only reads)
 and **Unload all tables** (recorded in the audit log with the actor `ctl`). Outside
 OpsTend: `node dist/ctl.js status|unload-all` beside the portal.
+
+## Screenshots
+
+With test data and a fake Foundry. The pages follow the browser's light or dark scheme.
+
+| | |
+| --- | --- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/07-sign-in-dark.png"><img src="docs/screenshots/01-sign-in.png" alt="The sign-in page" width="400"></picture> | <img src="docs/screenshots/03-campaign.png" alt="A campaign's page: its title, members with their roles, and delete" width="400"> |
+| **Sign in** with the fleet's account; the emergency admin below | **A campaign**: title, members and their roles, delete (to the trash) |
+| <img src="docs/screenshots/04-table-busy.png" alt="A refusal: people are playing at that table" width="400"> | <img src="docs/screenshots/05-admin.png" alt="The admin page: Foundry release, dnd5e, the accepted license agreement, the tables with their licenses" width="400"> |
+| **A busy table** is not taken from the people playing on it | **The admin page**: release, dnd5e, the license agreement, tables and licenses |
 
 ## What exists
 
