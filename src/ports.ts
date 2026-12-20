@@ -79,6 +79,8 @@ export interface AdminOps {
   uploadRelease(zipPath: string): Promise<void>;
   // Where an upload is written before it is checked.
   uploads(): string;
+  // The largest release zip an upload may be, in bytes.
+  readonly maxUpload: number;
   // The portal's last lines.
   log(): string[];
   // Table n's last Foundry lines.

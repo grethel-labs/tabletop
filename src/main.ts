@@ -49,6 +49,7 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<() => Promise<b
   await manager.prepare();
   const membership = new Membership(cfg, ldapMembers, manager, { log });
   admin = new Admin({ cfg, layout, manager, membership, log: portalLog });
+  admin.removeStaleUploads();
 
   const app = buildServer({ cfg, layout, campaigns, tables: manager, auth: directoryAuth, people, admin, brand, clock: Date.now, log });
   await app.listen({ host: "0.0.0.0", port: cfg.port });
@@ -90,30 +91,35 @@ async function start(cfg: Config, portalLog: PortalLog): Promise<() => Promise<b
 
 async function main(): Promise<void> {
   const portalLog = new PortalLog();
-  let stop: () => Promise<boolean>;
+  // The handlers come first: a signal while the portal starts waits for the start to settle, then
+  // stops it. A second signal while stopping is ignored.
+  let ready!: (stop: () => Promise<boolean>) => void;
+  const started = new Promise<() => Promise<boolean>>((resolve) => (ready = resolve));
+  let stopping = false;
+  const onSignal = (signal: NodeJS.Signals): void => {
+    if (stopping) return;
+    stopping = true;
+    portalLog.line(`stopping on ${signal}`);
+    started
+      .then((stop) => stop())
+      .then(
+        (ok) => process.exit(ok ? 0 : 1),
+        (e: unknown) => {
+          process.stderr.write(`tabletop: could not stop: ${errorName(e)}\n`);
+          process.exit(1);
+        },
+      );
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  portalLog.line("starting");
   try {
-    stop = await start(loadConfig(process.env), portalLog);
+    ready(await start(loadConfig(process.env), portalLog));
   } catch (e) {
     const line = e instanceof ConfigError ? `invalid configuration: ${e.message}` : `could not start: ${e instanceof Error ? e.message : String(e)}`;
     process.stderr.write(`tabletop: ${line.replace(/\s*\n\s*/g, " ")}\n`);
     process.exit(e instanceof ConfigError ? 2 : 1);
   }
-  let stopping = false;
-  const onSignal = (signal: NodeJS.Signals): void => {
-    // A second signal while stopping is ignored.
-    if (stopping) return;
-    stopping = true;
-    portalLog.line(`stopping on ${signal}`);
-    stop().then(
-      (ok) => process.exit(ok ? 0 : 1),
-      (e: unknown) => {
-        process.stderr.write(`tabletop: could not stop: ${errorName(e)}\n`);
-        process.exit(1);
-      },
-    );
-  };
-  process.on("SIGTERM", onSignal);
-  process.on("SIGINT", onSignal);
 }
 
 await main();

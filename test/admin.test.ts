@@ -1,6 +1,7 @@
 // The admin page and its actions, through fastify.inject, with the real table manager on the fake
 // Foundry: EULA, force unload, module installs, the release upload, and what the page shows.
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -46,6 +47,7 @@ interface Options {
   signed?: boolean;
   memoryMax?: string;
   directory?: () => Promise<Person[]>;
+  maxUpload?: number;
 }
 
 function setup(o: Options = {}) {
@@ -97,7 +99,7 @@ function setup(o: Options = {}) {
     ready: (n) => admin?.refusal(n),
   });
   const membership = new Membership(cfg, o.directory ?? (async () => GROUP), manager, { log });
-  admin = new Admin({ cfg, layout, manager, membership, log: portalLog, fetch: site.fetch });
+  admin = new Admin({ cfg, layout, manager, membership, log: portalLog, fetch: site.fetch, maxUpload: o.maxUpload });
   const unstubbed = async (): Promise<never> => {
     throw new Error("not stubbed");
   };
@@ -251,6 +253,11 @@ test("admin POSTs need the session's csrf", async () => {
   assert.equal((await post(s.app, forged, "/admin/tables/1/unload")).statusCode, 403);
   assert.equal((await post(s.app, forged, "/admin/modules", { url: "https://github.com/x" })).statusCode, 403);
   assert.equal((await upload(s.app, admin, releaseZip(), "forged")).statusCode, 403);
+  await s.admin.start();
+  const sha = /name="sha256" value="([0-9a-f]{64})"/.exec((await get(s.app, admin, "/admin/eula")).body)?.[1];
+  assert.ok(sha);
+  assert.equal((await post(s.app, forged, "/admin/eula", { sha256: sha })).statusCode, 403);
+  assert.equal(existsSync(resolve(s.layout.portal, "eula.json")), false, "a forged form accepted the EULA");
 });
 
 test("force unload stops a table that has users; the audit line names the admin", { timeout: 60_000 }, async () => {
@@ -437,4 +444,39 @@ test("once the admin side is closed for a stop, the license flow starts no table
   await s.admin.start();
   assert.deepEqual(s.admin.status().tables.map((t) => t.license), ["none", "none", "none"]);
   assert.equal(existsSync(resolve(s.layout.tables, "1")), false, "table 1 was started");
+});
+
+test("an upload over the limit is refused with 413, leaves no file and does not change the release step", { timeout: 60_000 }, async () => {
+  const s = setup({ release: false, maxUpload: 1000 });
+  await s.admin.start();
+  const before = s.admin.status().release;
+  const admin = await signInAdmin(s.app);
+  const res = await upload(s.app, admin, releaseZip());
+  assert.equal(res.statusCode, 413, res.body);
+  assert.match(res.body, /larger than 1000 bytes/);
+  assert.deepEqual(s.admin.status().release, before);
+  assert.equal(existsSync(resolve(releaseDir(s.layout, "14.371"), "main.js")), false);
+  assert.deepEqual(readdirSync(s.admin.uploads()).filter((f) => f.startsWith("upload-")), [], "the partial upload was left behind");
+});
+
+test("after a restart the license flow leaves tables waiting for the EULA alone until it is accepted", { timeout: 60_000 }, async () => {
+  const s = setup();
+  await s.admin.start();
+  assert.deepEqual(s.admin.status().tables.map((t) => t.license), ["needs-eula", "needs-eula", "needs-eula"]);
+  // The portal starts again on the same data.
+  const portalLog = new PortalLog(1000, () => undefined);
+  let admin: Admin | undefined;
+  const manager = new TableManager(s.cfg, s.layout, { dir: releaseDir(s.layout, "14.371"), build: "14.371" }, s.store, {
+    table: { readyMs: 20_000, stopMs: 5_000 },
+    memoryMax: () => String(16 * GIB),
+    log: portalLog.line,
+    ready: (n) => admin?.refusal(n),
+  });
+  admin = new Admin({ cfg: s.cfg, layout: s.layout, manager, log: portalLog });
+  await admin.start();
+  for (const n of [1, 2, 3]) assert.equal(manager.table(n)!.lastExit, undefined, `table ${n} was started`);
+  assert.deepEqual(admin.status().tables.map((t) => t.license), ["needs-eula", "needs-eula", "needs-eula"]);
+  admin.acceptEula("admin", createHash("sha256").update(admin.eula()!).digest("hex"));
+  await admin.idle();
+  assert.deepEqual(admin.status().tables.map((t) => t.license), ["signed", "signed", "signed"]);
 });

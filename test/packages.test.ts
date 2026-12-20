@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { ensureLayout } from "../src/layout.ts";
-import { PackageError, dnd5eUrl, installDnd5e, installModule } from "../src/foundry/packages.ts";
+import { MAX_MANIFEST, MAX_MODULE_ZIP, PackageError, dnd5eUrl, installDnd5e, installModule } from "../src/foundry/packages.ts";
 import { FakeSite } from "./fixtures/fake-foundry-site.ts";
 import { makeZip } from "./helpers/zip.ts";
 import { safeMessage } from "../src/foundry/download.ts";
@@ -198,4 +198,23 @@ test("a module zip whose module.json has another id is refused", async () => {
   const { layout, site } = withModule({ id: "other-mod" });
   await refused(installModule(layout, MANIFEST_URL, site.fetch), /module\.json/);
   assert.deepEqual(readdirSync(layout.shared.modules), []);
+});
+
+test("a module manifest is capped at 1 MiB and a module zip at 256 MiB", () => {
+  assert.equal(MAX_MANIFEST, 2 ** 20);
+  assert.equal(MAX_MODULE_ZIP, 256 * 2 ** 20);
+});
+
+test("a module manifest larger than its cap is refused before it is read whole", async () => {
+  const { layout, site } = withModule({ description: "x".repeat(500) });
+  await refused(installModule(layout, MANIFEST_URL, site.fetch, { manifestBytes: 200 }), /the module manifest is larger than 200 bytes/);
+  assert.ok(!site.requests.some((r) => r.url === MODULE_URL), "the module zip was fetched");
+  assert.deepEqual(readdirSync(layout.shared.modules), []);
+});
+
+test("a module zip larger than its cap is refused and leaves nothing behind", async () => {
+  const { layout, site } = withModule();
+  await refused(installModule(layout, MANIFEST_URL, site.fetch, { zipBytes: 50 }), /larger than the expected 50 bytes/);
+  assert.deepEqual(readdirSync(layout.shared.modules), []);
+  assert.deepEqual(readdirSync(resolve(layout.cache, "downloads")), []);
 });

@@ -2,8 +2,8 @@
 // release in its cache and the fake Foundry for its tables.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { closeSync, constants, cpSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -225,6 +225,65 @@ test("a release that cannot be downloaded is a state: /healthz answers, the proc
     await until("the release step failed", async () => /Failed: foundry_username and foundry_password are not set/.test(await (await browser.fetch("/admin")).text()));
     await new Promise((ok) => setTimeout(ok, 2_000));
     assert.equal(r.child.exitCode, null, "main stopped");
+    r.child.kill("SIGTERM");
+    assert.equal((await r.exited).code, 0);
+  } finally {
+    r.child.kill("SIGKILL");
+  }
+});
+
+test("a SIGTERM during the start waits for the start, then stops and exits 0", { timeout: 60_000 }, async () => {
+  const f = await fixture();
+  // main reads the LDAP CA from this FIFO while it loads its settings, and blocks there until the
+  // test writes it: the signal surely comes before the server listens.
+  const fifo = resolve(f.root, "ca.pem");
+  execFileSync("mkfifo", [fifo]);
+  const env = {
+    ...f.env,
+    TABLETOP_LDAP_URL: "ldaps://127.0.0.1:9",
+    TABLETOP_LDAP_BIND_DN: "uid=reader",
+    TABLETOP_LDAP_BIND_PASSWORD: "bind-password-for-main-tests",
+    TABLETOP_LDAP_USER_BASE: "cn=users",
+    TABLETOP_LDAP_GROUP_BASE: "cn=groups",
+    TABLETOP_LDAP_CA: fifo,
+  };
+  const r = run(env, f.root);
+  try {
+    await until("main started", () => /starting\n/.test(r.out()));
+    r.child.kill("SIGTERM");
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.equal(r.child.signalCode, null, "the signal killed main");
+    // Non-blocking: without a reader this throws instead of hanging the test.
+    const fd = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
+    writeSync(fd, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    closeSync(fd);
+    const { code, signal } = await r.exited;
+    assert.equal(signal, null, "the signal killed main");
+    assert.equal(code, 0, r.err());
+    const out = r.out();
+    // The signal was sent while main still read its settings; the start finished, then it stopped.
+    assert.ok(out.includes("stopping on SIGTERM\n"), out);
+    assert.ok(out.includes(`listening on :${f.port}\n`), out);
+  } finally {
+    r.child.kill("SIGKILL");
+  }
+});
+
+test("at start main removes uploads a crash left and campaigns in the trash for more than 30 days", { timeout: 60_000 }, async () => {
+  const f = await fixture();
+  const downloads = resolve(f.root, "cache/downloads");
+  mkdirSync(downloads, { recursive: true });
+  for (const name of ["upload-0123456789abcdef.zip", "upload-fedcba9876543210.zip", "dnd5e-release-6.1.2.zip"]) writeFileSync(resolve(downloads, name), "x");
+  const day = 24 * 3600_000;
+  const old = `c-aaaaaaaaaa-${new Date(Date.now() - 40 * day).toISOString()}`;
+  const recent = `c-bbbbbbbbbb-${new Date(Date.now() - 10 * day).toISOString()}`;
+  for (const name of [old, recent]) mkdirSync(resolve(f.root, "data/trash", name, "world"), { recursive: true });
+  const r = run(f.env, f.root);
+  try {
+    assert.equal((await healthy(r, f.port)).status, 200);
+    assert.deepEqual(readdirSync(downloads), ["dnd5e-release-6.1.2.zip"]);
+    await until("the old trash removed", () => !readdirSync(resolve(f.root, "data/trash")).includes(old));
+    assert.deepEqual(readdirSync(resolve(f.root, "data/trash")), [recent]);
     r.child.kill("SIGTERM");
     assert.equal((await r.exited).code, 0);
   } finally {

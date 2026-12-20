@@ -108,6 +108,7 @@ const adminOps: AdminOps = {
     throw new Error("uploadRelease is not stubbed");
   },
   uploads: () => tmpdir(),
+  maxUpload: 2 ** 30,
   log: () => [],
   tableLog: () => [],
 };

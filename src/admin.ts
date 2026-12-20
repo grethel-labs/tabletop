@@ -2,7 +2,7 @@
 // table licenses) and their states, the EULA, module installs and release uploads, and the log
 // lines the admin page shows. A failed step is a state on the admin page, never a stop (C1).
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Config } from "./config.ts";
 import { type FetchImpl, safeMessage } from "./foundry/download.ts";
@@ -45,6 +45,8 @@ export interface AdminDeps {
   log: PortalLog;
   // For the downloads; tests pass the fake site's.
   fetch?: FetchImpl;
+  // The largest release upload in bytes; tests make it small.
+  maxUpload?: number;
 }
 
 const LOG_LINES = 200;
@@ -68,10 +70,20 @@ export class Admin implements AdminOps {
   #closed = false;
   readonly #fetch: FetchImpl;
   readonly #log: (line: string) => void;
+  readonly maxUpload: number;
 
   constructor(readonly deps: AdminDeps) {
     this.#fetch = deps.fetch ?? fetch;
     this.#log = deps.log.line;
+    this.maxUpload = deps.maxUpload ?? 2 ** 30;
+  }
+
+  // At start, before the server listens: uploads a crash or a kill left half written.
+  removeStaleUploads(): void {
+    const dir = this.uploads();
+    for (const name of readdirSync(dir)) {
+      if (name.startsWith("upload-")) rmSync(resolve(dir, name), { force: true, recursive: true });
+    }
   }
 
   // The start-up steps, after the server listens: the release, dnd5e, then each table's license.
@@ -231,7 +243,9 @@ export class Admin implements AdminOps {
       const n = i + 1;
       if (this.#closed) return;
       const table = manager.table(n);
-      if (!table || n > manager.maxTables() || licenseState(table) === "signed") {
+      const state = table ? licenseState(table) : "none";
+      // A table that holds its key waits for the EULA: no start and stop at every portal start.
+      if (!table || n > manager.maxTables() || state === "signed" || (state === "needs-eula" && !eulaAccepted(layout, text))) {
         this.#licenseErrors.delete(n);
         continue;
       }

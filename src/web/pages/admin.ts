@@ -15,14 +15,18 @@ import { BLOCKED, personOf, viewer, type Web } from "../context.ts";
 import { csrfField, document, html, type Html, message } from "../html.ts";
 import { type Session, sameToken } from "../session.ts";
 
-// Foundry's Node.js zip is a few hundred MB.
-const MAX_UPLOAD = 2 ** 30;
-
 const LICENSE: Record<TableSetup["license"], string> = {
   none: "No key yet",
   "needs-eula": "Key applied; EULA not signed",
   signed: "Signed",
 };
+
+// A byte count as the admin reads it: "1 GiB", "256 MiB" or "1000 bytes".
+function bytes(n: number): string {
+  if (n % 2 ** 30 === 0) return `${n / 2 ** 30} GiB`;
+  if (n % 2 ** 20 === 0) return `${n / 2 ** 20} MiB`;
+  return `${n} bytes`;
+}
 
 function step(s: Step): Html | string {
   if (s.state === "ok") return "Installed";
@@ -203,7 +207,7 @@ ${accepted
   // The release zip as a fallback for the download. multipart/form-data is taken on this route
   // only; the csrf field comes before the file and is checked before anything is written.
   app.register(async (scope) => {
-    await scope.register(multipart, { limits: { fileSize: MAX_UPLOAD, files: 1, fields: 1, parts: 2, fieldSize: 256 } });
+    await scope.register(multipart, { limits: { fileSize: web.admin.maxUpload, files: 1, fields: 1, parts: 2, fieldSize: 256 } });
     scope.post("/admin/release", async (req, reply) => {
       const s = web.session(req);
       if (!s) return web.send(reply, 403, message("Refused", "This form has expired or did not come from this portal. Go back, reload the page and try again."));
@@ -223,18 +227,28 @@ ${accepted
         return web.send(reply, 409, message("Refused", "The Foundry release is installed already, or is being installed.", v));
       }
       const zip = resolve(web.admin.uploads(), `upload-${randomBytes(8).toString("hex")}.zip`);
+      // The upload is removed before the answer goes out, whatever happened.
+      let truncated = false;
+      let failure: { error: unknown } | undefined;
       try {
         await pipeline(part.file, createWriteStream(zip, { mode: 0o600 }));
-        await web.admin.uploadRelease(zip);
-      } catch (e) {
-        if ((e as { code?: string }).code === "FST_REQ_FILE_TOO_LARGE") {
-          return web.send(reply, 413, message("Too large", "The zip is larger than 1 GiB; this is not Foundry's Node.js zip.", v));
-        }
+        // At fileSize busboy ends the file early and marks it truncated: what was written is cut
+        // off and never reaches the release step.
+        truncated = part.file.truncated;
+        if (!truncated) await web.admin.uploadRelease(zip);
+      } catch (error) {
+        failure = { error };
+      } finally {
+        await rm(zip, { force: true });
+      }
+      if (truncated) {
+        return web.send(reply, 413, message("Too large", `The zip is larger than ${bytes(web.admin.maxUpload)}, the most an upload may be. Foundry's Node.js zip is smaller.`, v));
+      }
+      if (failure) {
+        const e = failure.error;
         if (e instanceof AdminRefused) return web.send(reply, 409, message("Refused", e.message, v));
         if (e instanceof ReleaseError) return web.send(reply, 400, message("Not installed", e.message, v));
         return web.failed(reply, s, "release upload", e);
-      } finally {
-        await rm(zip, { force: true });
       }
       web.log(`release: uploaded by ${s.uid}`);
       return reply.redirect("/admin", 303);

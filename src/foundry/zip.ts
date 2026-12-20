@@ -1,6 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import yauzl from "yauzl";
 import type { Entry, ZipFile } from "yauzl";
@@ -63,12 +64,21 @@ async function list(zip: ZipFile): Promise<Item[]> {
   return items;
 }
 
-// Unpacks zipPath into dest, which must not exist yet. Every name is checked before
-// anything is written. On failure dest is removed.
-export async function unpackZip(zipPath: string, dest: string): Promise<void> {
+// The most a zip (the release, dnd5e, a module) may unpack to.
+export const MAX_UNPACKED = 2 * 2 ** 30;
+
+// Unpacks zipPath into dest, which must not exist yet. Every name, and the total size the
+// central directory gives, is checked before anything is written; the bytes are counted again
+// while they are written (yauzl also checks each entry against its size). On failure dest is
+// removed.
+export async function unpackZip(zipPath: string, dest: string, opts: { maxBytes?: number } = {}): Promise<void> {
+  const max = opts.maxBytes ?? MAX_UNPACKED;
+  const tooLarge = (): ZipError => new ZipError(`the zip unpacks to more than ${max} bytes`);
   const zip = await open(zipPath);
   try {
     const items = await list(zip);
+    if (items.reduce((sum, { entry }) => sum + entry.uncompressedSize, 0) > max) throw tooLarge();
+    let written = 0;
     const root = resolve(dest);
     await mkdir(root);
     try {
@@ -81,7 +91,14 @@ export async function unpackZip(zipPath: string, dest: string): Promise<void> {
         }
         await mkdir(dirname(target), { recursive: true });
         const stream = await zip.openReadStreamPromise(entry);
-        await pipeline(stream, createWriteStream(target, { flags: "wx", mode: 0o644 }));
+        const count = new Transform({
+          transform(chunk: Buffer, _enc, done) {
+            written += chunk.length;
+            if (written > max) done(tooLarge());
+            else done(null, chunk);
+          },
+        });
+        await pipeline(stream, count, createWriteStream(target, { flags: "wx", mode: 0o644 }));
       }
     } catch (err) {
       await rm(root, { recursive: true, force: true });
