@@ -120,7 +120,7 @@ application's settings and the Directory comes from OpsTend.
 | `foundry_version` | `14.371` | the Foundry build |
 | `admin_password` | – | the emergency admin `admin`, at least 16 characters (secret) |
 | `portal_key` | – | root of sessions and derived passwords, at least 16 characters (secret; OpsTend makes it) |
-| `public_url` | – | the address people open, `https://…`; needed for OpenID Connect |
+| `public_url` | – | the address people open, `https://…`; needed for OpenID Connect, and behind TLS (always under OpsTend) also without it: the cookies' `Secure` flag and the `X-Forwarded-Proto` sent to Foundry follow it only |
 | `group` | `tabletop` | the Directory group whose members may sign in |
 | `trusted_proxies` | – | CIDRs the reverse proxy connects from; only their forwarded headers are believed. Without it every client shares the proxy's address for the sign-in limit (under OpsTend: [integration/opstend/README.md](integration/opstend/README.md)) |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | – | from the identity service's `client-key-add` |

@@ -80,7 +80,8 @@ settings:
     env: TABLETOP_PUBLIC_URL
     help: >-
       With https:// and without a path, for example https://tabletop.example.org: the
-      name the portal is published under. Needed for OpenID Connect.
+      name the portal is published under. Set it when you publish the portal, also
+      without OpenID Connect: secure cookies and the address Foundry sees follow it.
   - name: group
     label: Group of the players
     type: string
