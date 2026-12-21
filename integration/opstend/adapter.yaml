@@ -64,10 +64,12 @@ settings:
     label: Password of the emergency admin
     type: secret
     required: true
+    generate: true
     env: TABLETOP_ADMIN_PASSWORD
     help: >-
-      At least 16 characters. The account admin works without the Directory and accepts
-      Foundry's license agreement.
+      Leave it empty: OpsTend makes it. The account admin works without the Directory;
+      reveal its password in OpsTend (Generated secrets) only when the Directory cannot
+      be reached. Typed, at least 16 characters.
   - name: portal_key
     label: Key of the portal's sessions
     type: secret
@@ -88,6 +90,14 @@ settings:
     default: tabletop
     env: TABLETOP_GROUP
     help: The Directory group whose members may sign in. Only direct members count.
+  - name: admin_groups
+    label: Groups of the portal's admins
+    type: string
+    default: opstend-admins
+    env: TABLETOP_ADMIN_GROUPS
+    help: >-
+      Comma-separated Directory groups whose direct members run the portal, such as the
+      group mapped to OpsTend's administrators. Empty: only the emergency admin.
   - name: trusted_proxies
     label: Addresses of the public entry
     type: string
@@ -170,6 +180,6 @@ notes:
     Publish port 8080 under the portal's host name with Settings → Public access,
     limited to your networks' address ranges, and set "Address of the portal" to it.
   - >-
-    Sign in to the portal as admin and accept Foundry's license agreement on its admin
-    page; no table's license is signed before that, and the portal never accepts it
-    alone.
+    Any admin of the portal (a member of its admin groups, opstend-admins unless you
+    change them) signs in and accepts Foundry's license agreement on its admin page; no
+    table's license is signed before that, and the portal never accepts it alone.

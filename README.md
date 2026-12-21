@@ -41,21 +41,26 @@ built portal, without Foundry. Nothing has run on a fleet yet.
   again while they play. Only direct members count: add people to the group itself, not
   through a subgroup (a group of subgroups only shows "directory unavailable" on the
   admin page). The names `admin` and `tabletop-portal` are reserved, so the Directory's
-  own `admin` cannot sign in to the portal.
+  own `admin` cannot sign in to the portal, also not through an admin group.
+- **Admins from the fleet.** Direct members of the admin groups (`opstend-admins` by
+  default, the group OpsTend maps to its administrators) sign in the same two ways and
+  run the portal; they get in even when they are not in the players' group. A group
+  that does not exist counts as empty, and the admin page names it.
 - **Campaigns and tables.** Members create campaigns, add other members, load a campaign
   onto a free table and join from the browser. A loaded table is not taken from the
-  people playing on it; the admin can unload it.
-- **One license key, one table.** Each key runs in exactly one place. The owner accepts
+  people playing on it; an admin can unload it.
+- **One license key, one table.** Each key runs in exactly one place. An admin accepts
   Foundry's license agreement on the admin page; the portal never accepts it alone.
 - **An emergency admin.** `admin` with a password of its own, for when the Directory or
-  the sign-in service is down.
+  the sign-in service is down. Under OpsTend, OpsTend makes the password and keeps it;
+  an OpsTend administrator reveals it (recorded) only when it is needed.
 
 ## Tables and the admin page
 
-`/admin` is for the emergency admin only. It shows, for each table, its license state,
-the loaded campaign and who is on it; the progress of the Foundry release, the dnd5e
-system and the licenses; when the group's members were last checked; and the tail of
-the logs. From there the admin can:
+`/admin` is for admins: members of the admin groups and the emergency admin. It shows,
+for each table, its license state, the loaded campaign and who is on it; the progress of
+the Foundry release, the dnd5e system and the licenses; when the group's members were
+last checked; and the tail of the logs. From there an admin can:
 
 - **accept Foundry's license agreement.** The page shows the release's own
   `license.html`; the acceptance is recorded with who and when. No table's license is
@@ -74,7 +79,7 @@ signed), signed, and two that keep a table off without stopping the portal:
 - `duplicate-key`: the settings name the same key (spaces, dashes and case aside) for an
   earlier table too. The first table with that key runs; this one stays off.
 - `key-changed`: the key in the settings is not the one the table's license was signed
-  for. The table does not start until the admin uses **Reset license** on `/admin`, with
+  for. The table does not start until an admin uses **Reset license** on `/admin`, with
   the table free: the old `license.json` goes to the trash, the new key is applied and
   signed under the accepted license agreement, and the audit log records it.
 
@@ -82,13 +87,14 @@ signed), signed, and two that keep a table off without stopping the portal:
 sync), the table shows a warning on `/admin` and in `ctl status` until a later update
 works.
 
-**Sessions.** A new admin password signs the admin out. People who leave the group are
-signed out at the next membership check.
+**Sessions.** A new emergency password signs the emergency admin out. People who leave
+the group are signed out at the next membership check; so are admins who leave the admin
+groups, who come back as players at their next sign-in if they are still in the group.
 
 **Campaigns.** A deleted campaign goes to the trash and is removed after 30 days; the
 portal checks at start and daily. A campaign's owner who leaves the group is shown as
 "removed" and blocked in Foundry, but stays the owner: only the Directory check removes an
-owner. When the owner comes back, a game master or the admin can make them game master
+owner. When the owner comes back, a game master or an admin can make them game master
 again, nothing more.
 
 **From OpsTend**, two actions talk to the running portal: **Show the tables** (only reads)
@@ -153,10 +159,11 @@ application's settings and the Directory comes from OpsTend.
 | `license_keys` | – | Foundry license keys, comma-separated; one table per key (secret) |
 | `foundry_username`, `foundry_password` | – | the foundryvtt.com account that downloads the release (secret) |
 | `foundry_version` | `14.371` | the Foundry build |
-| `admin_password` | – | the emergency admin `admin`, at least 16 characters (secret) |
+| `admin_password` | – | the emergency admin `admin`, at least 16 characters (secret; OpsTend makes it) |
 | `portal_key` | – | root of sessions and derived passwords, at least 16 characters (secret; OpsTend makes it) |
 | `public_url` | – | the address people open, `https://…`; needed for OpenID Connect, and behind TLS (always under OpsTend) also without it: the cookies' `Secure` flag and the `X-Forwarded-Proto` sent to Foundry follow it only |
 | `group` | `tabletop` | the Directory group whose members may sign in |
+| `admin_groups` | `opstend-admins` | Directory groups, comma-separated, whose direct members are admins; empty: only the emergency admin |
 | `trusted_proxies` | – | CIDRs the reverse proxy connects from; only their forwarded headers are believed. Without it every client shares the proxy's address for the sign-in limit (under OpsTend: [integration/opstend/README.md](integration/opstend/README.md)) |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | – | from the identity service's `client-key-add` |
 | `ldap_url`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_user_base`, `ldap_group_base`, `ldap_ca` | – | Directory access outside OpsTend; `ldaps://` only, `ldap_ca` is PEM text or a path |

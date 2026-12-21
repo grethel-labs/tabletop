@@ -156,10 +156,11 @@ an OpsTend secret setting; `generated` means OpsTend makes it.
 | `license_keys` | secret | – | comma-separated; one table per key |
 | `foundry_username`, `foundry_password` | secret | – | foundryvtt.com account for the release download |
 | `foundry_version` | string | `14.371` | full build |
-| `admin_password` | secret, entered | – | emergency admin `admin`, at least 16 characters |
+| `admin_password` | secret, generated | – | emergency admin `admin`, at least 16 characters if typed; OpsTend makes it when left empty ([design-admins.md](design-admins.md)) |
 | `portal_key` | secret, generated | – | at least 16 characters; root of sessions and derived passwords |
 | `public_url` | string | – | e.g. `https://tabletop.example.org`; required only when OIDC is configured |
 | `group` | string | `tabletop` | the Directory group |
+| `admin_groups` | string | `opstend-admins` | Directory groups, comma-separated, whose direct members are admins; empty: only the emergency admin ([design-admins.md](design-admins.md)) |
 | `trusted_proxies` | string | – | CIDRs of the entry, comma-separated |
 | `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` | string, string, secret | – | from identity's `client-key-add` |
 | `ldap_url`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_user_base`, `ldap_group_base`, `ldap_ca` | | – | for VM and LXC; under OpsTend unset. `ldap_ca` is PEM text or a path to a PEM file |
@@ -211,6 +212,8 @@ connection is a configuration error.
   Settings → Public access (address ranges, optional sign-in).
 - `uses: [{slot: directory, scope: read}]`.
 - Settings as in I2 (same names), `read_only: true`, health `GET /healthz`.
+  `admin_password` is generated and `admin_groups` defaults to `opstend-admins`; any admin
+  accepts the license agreement ([design-admins.md](design-admins.md), from 0.2.0).
 - Network `egress: allowlist` with the hosts in foundry-contract.md, Egress: run time
   `api.foundryvtt.com`, download `foundryvtt.com`, `r2.foundryvtt.com`, packages
   `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`,

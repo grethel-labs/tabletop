@@ -86,6 +86,13 @@ describe("bin/service validate", () => {
     });
   }
 
+  it("accepts admin groups as a list, and empty (only the emergency admin)", () => {
+    for (const groups of ["opstend-admins,tabletop-admins", ""]) {
+      const r = json(["validate", "--config", changed({ TABLETOP_ADMIN_GROUPS: groups })]);
+      assert.equal(r.code, 0, r.out);
+    }
+  });
+
   it("accepts the LDAP CA as a path to a PEM file", () => {
     const r = json(["validate", "--config", changed({ ...LDAP, TABLETOP_LDAP_CA: ca })]);
     assert.equal(r.code, 0, r.out);
