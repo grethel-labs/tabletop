@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { isReservedUid } from "../../auth/admin.ts";
 import { LdapUnavailable } from "../../auth/ldap.ts";
 import type { Campaign, Role } from "../../campaigns.ts";
-import { canDelete, canLoad, canManage, canSee, type LoadDecision, type Person } from "../../rules.ts";
+import { canDelete, canLoad, canManage, canSee, isEmergencyAdmin, type LoadDecision, type Person } from "../../rules.ts";
 import { CONFIRM_DELETE, csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
 import { DIRECTORY_DOWN, knownPeople, PEOPLE_UNREADABLE, personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
 import type { Session } from "../session.ts";
@@ -149,16 +149,18 @@ export function campaignRoutes(app: FastifyInstance, web: Web): void {
   app.post("/campaigns", async (req, reply) => {
     const s = web.posting(req, reply);
     if (!s) return reply;
-    if (s.admin) {
+    if (isEmergencyAdmin(s)) {
       return web.send(reply, 403, message("Refused", "The emergency admin does not own campaigns. Sign in as a person to create one.", viewer(s)));
     }
     const title = cleanTitle(web.field(req, "title"));
     if (!title) return web.send(reply, 400, message("Title needed", `A title has 1 to ${MAX_TITLE} characters.`, viewer(s)));
-    // Only someone in the group now owns a new campaign: the Directory is asked, not the last refresh.
+    // Only someone let in now owns a new campaign (in the group or an admin group): the Directory
+    // is asked, not the last refresh.
     if (web.cfg.ldap) {
       let member: boolean;
       try {
-        member = await web.auth.ldapIsMember(web.cfg.ldap, web.cfg.group, s.uid);
+        const now = await web.auth.ldapAccess(web.cfg.ldap, { group: web.cfg.group, adminGroups: web.cfg.adminGroups }, s.uid);
+        member = now.member || now.admin;
       } catch (e) {
         if (!(e instanceof LdapUnavailable)) throw e;
         web.log(`campaign: create by ${s.uid}: the directory cannot be reached: ${e.message}`);

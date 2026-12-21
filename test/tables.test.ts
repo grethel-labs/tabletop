@@ -6,10 +6,12 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { ClassicLevel } from "classic-level";
 import { io, type Socket } from "socket.io-client";
 import { CampaignStore, type Role } from "../src/campaigns.ts";
 import type { Config } from "../src/config.ts";
 import { JoinRefused, serverJoin } from "../src/foundry/live.ts";
+import { foundryUserId } from "../src/foundry/users.ts";
 import type { Table } from "../src/foundry/table.ts";
 import { ensureLayout, type Layout } from "../src/layout.ts";
 import { TableRefused } from "../src/ports.ts";
@@ -67,6 +69,7 @@ function setup(): Setup {
     adminPassword: SECRETS.adminPassword,
     portalKey: SECRETS.portalKey,
     trustedProxies: [],
+    adminGroups: [],
     membershipRefreshMinutes: 15,
     dnd5e: { tag: "release-6.1.2", sha256: "x", size: 1 },
   };
@@ -619,6 +622,84 @@ test("views name a table that is loading or stopping, not free", { timeout: 60_0
     assert.deepEqual(await view(), { n: 1, users: 0, blocked: "stopping" });
     await stopping;
     assert.deepEqual(await view(), { n: 1, users: 0 });
+  } finally {
+    await unloadAll(m);
+  }
+});
+
+// --- admins from Directory groups (docs/design-admins.md)
+
+const carolAdmin: Person = { uid: "carol", name: "Carol", admin: true };
+
+// The role a uid's user has in a stopped world, as stored; undefined: no such user.
+async function storedRole(layout: Layout, campaignId: string, uid: string): Promise<number | undefined> {
+  const db = new ClassicLevel<string, string>(resolve(layout.campaigns, campaignId, "world/data/users"), { valueEncoding: "utf8" });
+  try {
+    for await (const [, value] of db.iterator()) {
+      const doc = JSON.parse(value) as { _id?: string; role?: number };
+      if (doc._id === foundryUserId(uid)) return doc.role;
+    }
+    return undefined;
+  } finally {
+    await db.close();
+  }
+}
+
+test("a Directory admin who is not a member joins under their own uid as a Gamemaster, until the table is unloaded", { timeout: 60_000 }, async () => {
+  const { layout, store, manager } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm", bob: "player" });
+  try {
+    await m.load(alice, one, 1);
+    const session = await m.join(carolAdmin, one, 1);
+    assert.equal(m.playerOf(1, session), "carol");
+    assert.ok(await serverJoin(m.table(1)!, "carol", one, SECRETS.portalKey), "carol has no user in the running world");
+    // A member change keeps the joined admin in the world.
+    store.update(one, { members: { alice: "gm", bob: "player", dave: "player" } });
+    await m.memberChanged(one, "alice");
+    assert.ok(await serverJoin(m.table(1)!, "carol", one, SECRETS.portalKey), "a member change blocked the joined admin");
+    await m.unload(alice, 1);
+    assert.equal(await storedRole(layout, one, "carol"), 4);
+    // The next load starts without guests: carol is blocked until she joins again.
+    await m.load(alice, one, 1);
+    await assert.rejects(serverJoin(m.table(1)!, "carol", one, SECRETS.portalKey), JoinRefused);
+  } finally {
+    await unloadAll(m);
+  }
+});
+
+test("a Directory admin who is a member joins in their campaign role", { timeout: 60_000 }, async () => {
+  const { layout, store, manager } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm", carol: "player" });
+  try {
+    await m.load(alice, one, 1);
+    assert.equal(m.playerOf(1, await m.join(carolAdmin, one, 1)), "carol");
+    await m.unload(alice, 1);
+    assert.equal(await storedRole(layout, one, "carol"), 1);
+  } finally {
+    await unloadAll(m);
+  }
+});
+
+test("dropGuests blocks a joined admin who left the admin groups in the running world and forgets their sessions", { timeout: 60_000 }, async () => {
+  const { store, manager, logs } = setup();
+  const m = manager();
+  const one = campaign(store, "One", { alice: "gm" });
+  let changes = 0;
+  m.watch(() => changes++);
+  try {
+    await m.load(alice, one, 1);
+    const session = await m.join(carolAdmin, one, 1);
+    await m.dropGuests((uid) => uid === "carol");
+    assert.equal(m.playerOf(1, session), "carol", "an admin still in the groups was dropped");
+    const before = changes;
+    await m.dropGuests(() => false);
+    assert.equal(m.playerOf(1, session), undefined);
+    assert.ok(changes > before, "the proxy was not told");
+    await assert.rejects(serverJoin(m.table(1)!, "carol", one, SECRETS.portalKey), JoinRefused);
+    assert.ok(logs.includes(`table 1: ${one}: carol is no longer an admin; blocked in the running world`), logs.join("\n"));
+    assert.ok(await serverJoin(m.table(1)!, "alice", one, SECRETS.portalKey), "a member was blocked");
   } finally {
     await unloadAll(m);
   }

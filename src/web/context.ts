@@ -13,10 +13,13 @@ import type { Cookies, Session } from "./session.ts";
 export const DIRECTORY_DOWN = "The directory cannot be reached; try again later.";
 // The sign-in page's notice for someone signed out because they left the group (?notice=left).
 export const LEFT_GROUP = "left";
+// The same for an admin who left the admin groups (?notice=left-admins).
+export const LEFT_ADMINS = "left-admins";
 // The home page's notice for a browser the proxy refused a page of a table (?notice=table).
 export const TABLE_REFUSED = "table";
 export const NOTICES: Record<string, string> = {
   [LEFT_GROUP]: "You are no longer a member of the group.",
+  [LEFT_ADMINS]: "You are no longer an admin. If you are in the group, sign in again to play.",
   [TABLE_REFUSED]: "The table was unloaded or you are not let in; join again from here.",
 };
 

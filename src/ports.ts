@@ -1,6 +1,6 @@
 // What the web layer needs from the rest of the portal. Task 13's TableManager implements
 // TableOps; AuthOps are the sign-in functions of src/auth, replaced by stubs in tests.
-import type { ldapIsMember, ldapMembers, ldapSignIn } from "./auth/ldap.ts";
+import type { ldapAccess, ldapMembers, ldapSignIn } from "./auth/ldap.ts";
 import type { admitOidc, oidcFinish, oidcStart } from "./auth/oidc.ts";
 import type { LicenseState } from "./foundry/license.ts";
 import type { Table } from "./foundry/table.ts";
@@ -27,11 +27,12 @@ export interface TableOps {
   watch(fn: () => void): void;
 }
 
-// The people who left the Directory's group (the membership refresh's last good read).
+// The people who left the Directory's groups (the membership refresh's last good read).
 export interface MemberGate {
-  // True when a person's session issued at iat (ms) has to end: a later good read of the group
-  // did not list them. Never for the admin, never without a Directory or a good read.
-  left(uid: string, iat: number): boolean;
+  // True when a person's session issued at iat (ms) has to end: a later good read did not list
+  // them in the players' group or an admin group, or, for an admin's session (admin), in an admin
+  // group. Never without a Directory or a good read; the emergency admin is never asked.
+  left(uid: string, iat: number, admin: boolean): boolean;
   // fn runs after a good read that changed who is in the group.
   watch(fn: () => void): void;
 }
@@ -48,7 +49,7 @@ export class TableRefused extends Error {
 export interface AuthOps {
   ldapSignIn: typeof ldapSignIn;
   ldapMembers: typeof ldapMembers;
-  ldapIsMember: typeof ldapIsMember;
+  ldapAccess: typeof ldapAccess;
   oidcStart: typeof oidcStart;
   oidcFinish: typeof oidcFinish;
   admitOidc: typeof admitOidc;

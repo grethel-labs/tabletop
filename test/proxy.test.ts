@@ -105,7 +105,7 @@ const ops: TableOps = {
 const unstubbed = async (): Promise<never> => {
   throw new Error("sign-in is not part of these tests");
 };
-const auth: AuthOps = { ldapSignIn: unstubbed, ldapMembers: unstubbed, ldapIsMember: unstubbed, oidcStart: unstubbed, oidcFinish: unstubbed, admitOidc: unstubbed };
+const auth: AuthOps = { ldapSignIn: unstubbed, ldapMembers: unstubbed, ldapAccess: unstubbed, oidcStart: unstubbed, oidcFinish: unstubbed, admitOidc: unstubbed };
 
 // The admin side (release, licenses, installs) is not part of these tests.
 const adminOps: AdminOps = {
@@ -141,6 +141,7 @@ function config(over: Partial<Config> = {}): Config {
     adminPassword: "admin-password-for-the-proxy-tests",
     portalKey: KEY,
     trustedProxies: [],
+    adminGroups: [],
     membershipRefreshMinutes: 15,
     dnd5e: { tag: "release-6.1.2", sha256: "x", size: 1 },
     ...over,

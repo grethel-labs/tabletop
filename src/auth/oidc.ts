@@ -4,7 +4,7 @@ import * as client from "openid-client";
 import type { Config, OidcConfig } from "../config.ts";
 import type { Person } from "../rules.ts";
 import { isReservedUid } from "./admin.ts";
-import { ldapIsMember } from "./ldap.ts";
+import { ldapAccess } from "./ldap.ts";
 
 // The callback is not acceptable: sign nobody in.
 export class OidcRefused extends Error {}
@@ -123,22 +123,27 @@ export async function oidcFinish(
 }
 
 export interface AdmitDeps {
-  isMember: typeof ldapIsMember;
+  access: typeof ldapAccess;
 }
 
-// With a Directory: a member of the group right now (LdapUnavailable propagates). Without: the
-// token's `groups` must contain the group; no claim admits nobody. Reserved uids never get in.
+// Let in: a direct member of the group or of an admin group; an admin: of an admin group
+// (docs/design-admins.md). With a Directory it is asked right now (LdapUnavailable propagates).
+// Without: the token's `groups` decides, by exact name; no claim admits nobody. Reserved uids
+// never get in.
 export async function admitOidc(
-  cfg: Pick<Config, "group" | "ldap">,
+  cfg: Pick<Config, "group" | "adminGroups" | "ldap">,
   claims: OidcClaims,
-  deps: AdmitDeps = { isMember: ldapIsMember },
+  deps: AdmitDeps = { access: ldapAccess },
 ): Promise<Person | null> {
   const uid = claims.uid.trim();
   if (uid === "" || isReservedUid(uid)) return null;
-  const ok = cfg.ldap
-    ? await deps.isMember(cfg.ldap, cfg.group, claims.uid) // exact uid: ldapIsMember compares byte for byte
-    : (claims.groups?.includes(cfg.group) ?? false);
-  return ok ? { uid: claims.uid, name: claims.name, admin: false } : null;
+  const { member, admin } = cfg.ldap
+    ? await deps.access(cfg.ldap, { group: cfg.group, adminGroups: cfg.adminGroups }, claims.uid) // exact uid: ldapAccess compares byte for byte
+    : {
+        member: claims.groups?.includes(cfg.group) ?? false,
+        admin: cfg.adminGroups.some((g) => claims.groups?.includes(g) ?? false),
+      };
+  return member || admin ? { uid: claims.uid, name: claims.name, admin } : null;
 }
 
 export function oidcWarnings(cfg: Pick<Config, "ldap">): string[] {

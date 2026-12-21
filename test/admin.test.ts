@@ -83,6 +83,7 @@ function setup(o: Options = {}) {
     adminPassword: SECRETS.adminPassword,
     portalKey: SECRETS.portalKey,
     trustedProxies: [],
+    adminGroups: [],
     membershipRefreshMinutes: 15,
     dnd5e: { tag: "release-6.1.2", sha256: "x", size: 1 },
   };
@@ -105,9 +106,9 @@ function setup(o: Options = {}) {
     throw new Error("not stubbed");
   };
   const auth: AuthOps = {
-    ldapSignIn: async (_cfg, _group, uid, password) => GROUP.find((p) => p.uid === uid && password === `pw-${uid}`) ?? null,
+    ldapSignIn: async (_cfg, _access, uid, password) => GROUP.find((p) => p.uid === uid && password === `pw-${uid}`) ?? null,
     ldapMembers: async () => GROUP,
-    ldapIsMember: async (_cfg, _group, uid) => GROUP.some((p) => p.uid === uid),
+    ldapAccess: async (_cfg, _access, uid) => ({ member: GROUP.some((p) => p.uid === uid), admin: false }),
     oidcStart: unstubbed,
     oidcFinish: unstubbed,
     admitOidc: unstubbed,

@@ -32,6 +32,9 @@ export interface Config {
   foundryPassword?: string;
   licenseKeys: string[];
   group: string;
+  // Directory groups whose direct members are admins (docs/design-admins.md); empty: only the
+  // emergency admin is.
+  adminGroups: string[];
   publicUrl: string;
   ldap?: LdapConfig;
   ldapSource?: "tabletop" | "opstend";
@@ -202,6 +205,9 @@ export function loadConfig(
   // stays off (license state duplicate-key).
   const licenseKeys = list("license_keys");
 
+  // Unset: the default; set, even to nothing, as given.
+  const adminGroups = env.TABLETOP_ADMIN_GROUPS === undefined ? ["opstend-admins"] : [...new Set(list("admin_groups"))];
+
   const trustedProxies = list("trusted_proxies");
   if (!trustedProxies.every(isAddressOrCidr)) problems.push("trusted_proxies must list IP addresses or CIDR ranges, separated by commas");
 
@@ -220,6 +226,7 @@ export function loadConfig(
     foundryPassword: get("foundry_password"),
     licenseKeys,
     group: get("group") ?? "tabletop",
+    adminGroups,
     publicUrl: publicUrl ?? `http://localhost:${port}`,
     ldap,
     ldapSource,
