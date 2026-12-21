@@ -70,6 +70,6 @@ LXC, VM) and `dry-run-image-amd64`/`-arm64` (`docker save` of the image, zstd).
 
 - Download the files and run `sha256sum -c SHA256SUMS`.
 
-- Copy the image line of the released `opstend-adapter.yaml` back into
-  `integration/opstend/adapter.yaml` in a `release:none` pull request, so `main` names the
-  released image.
+- Copy the image and version lines of the released `opstend-adapter.yaml` back into
+  `integration/opstend/adapter.yaml` in a `release:none` pull request, so `main`'s adapter
+  is the released one.

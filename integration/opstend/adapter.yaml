@@ -5,7 +5,7 @@
 # and digest; until the first release the image here is a placeholder.
 id: tabletop
 name: Tabletop (Foundry VTT)
-version: "0.1.0"
+version: "0.2.0"
 description: >-
   A campaign portal for Foundry VTT: people of the fleet sign in, see their campaigns,
   load one onto a table and join with one click. One table per Foundry license key.
@@ -19,7 +19,7 @@ uses:
 
 services:
   - name: portal
-    image: ghcr.io/grethel-labs/tabletop:0.1.0@sha256:1490a877f44f6d927e65b17d135ea5022b431c656f6a7fe348b72917c81adc39
+    image: ghcr.io/grethel-labs/tabletop:0.2.0@sha256:04118e599aee8e74a51de327d6a26d662ecee536f08c3a68f68fdd84a27dcf65
     ports:
       # Plain HTTP. The owner publishes it under a host name with Settings → Public
       # access (address ranges, optional sign-in); the entry speaks HTTPS.
