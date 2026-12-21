@@ -74,6 +74,10 @@ a system or module folder cannot be read-only or shared by two running tables (t
   ("User names must be unique, but the name ... is already taken."). Tried on create; the
   same check on rename is read from Foundry's code.
 - Write only while the world is stopped. While it runs, use the socket (below).
+- An admin from a Directory group ([design-admins.md](design-admins.md)) who is not a member
+  of the campaign gets a Gamemaster user of their own, its `_id` derived from their `uid`,
+  when they join; a member admin joins in their campaign role. The user is blocked (role 0)
+  once they leave the admin groups, and at the table's next load. Tested against the fake.
 
 ## Join (server-side)
 
@@ -118,8 +122,8 @@ a system or module folder cannot be read-only or shared by two running tables (t
   game page and the game socket set no other (contract test, tried on 2026-12-20).
 - Block for players: `/play/<n>/join`, `/play/<n>/setup`, `/play/<n>/auth`,
   `/play/<n>/license`, and Foundry's admin-only views `/play/<n>/create`,
-  `/play/<n>/update` and `/play/<n>/quit`. The emergency admin reaches `/play/<n>/setup`
-  only; the rest of this list is blocked for the admin too. `/play/<n>/players` and
+  `/play/<n>/update` and `/play/<n>/quit`. Admins (the emergency admin and admins from
+  Directory groups) reach `/play/<n>/setup` only; the rest of this list is blocked for them too. `/play/<n>/players` and
   `/play/<n>/upload` stay open: Foundry checks the role there (to verify against the real
   Foundry in Task 15).
 

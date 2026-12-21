@@ -10,7 +10,7 @@ import { CLIENT_ID, CLIENT_SECRET, ES_CLIENT_ID, HS_CLIENT_ID, REDIRECT_URI, sta
 
 const INSECURE = { insecure: true };
 const LDAP = { url: "ldaps://x", ca: "", bindDn: "", bindPassword: "", userBase: "", groupBase: "" };
-const cfgOf = (over: Partial<Config> = {}): Config => ({ group: "tabletop", publicUrl: "http://portal.test", ...over }) as Config;
+const cfgOf = (over: Partial<Config> = {}): Config => ({ group: "tabletop", adminGroups: [], publicUrl: "http://portal.test", ...over }) as Config;
 
 describe("OIDC", () => {
   let fx: OidcFixture;
@@ -173,6 +173,16 @@ describe("admitOidc without LDAP", () => {
   test("the group name must match exactly", async () => {
     assert.equal(await admitOidc(cfgOf(), claims("alice", ["Tabletop", "tabletop2"])), null);
   });
+  test("a token whose groups hold an admin group is an admin, in the players' group or not", async () => {
+    const cfg = cfgOf({ adminGroups: ["fleet-admins", "ops"] });
+    assert.deepEqual(await admitOidc(cfg, claims("carol", ["ops"])), { uid: "carol", name: "CAROL", admin: true });
+    assert.deepEqual(await admitOidc(cfg, claims("bob", ["tabletop", "fleet-admins"])), { uid: "bob", name: "BOB", admin: true });
+    assert.deepEqual(await admitOidc(cfg, claims("alice", ["tabletop"])), { uid: "alice", name: "ALICE", admin: false });
+    assert.equal(await admitOidc(cfg, claims("dave", ["Fleet-Admins"])), null, "the group name must match exactly");
+  });
+  test("without admin groups an admin group in the token admits nobody", async () => {
+    assert.equal(await admitOidc(cfgOf(), claims("carol", ["opstend-admins"])), null);
+  });
   test("one warning line says a provider without a groups claim admits nobody", () => {
     const w = oidcWarnings(cfgOf());
     assert.equal(w.length, 1);
@@ -183,29 +193,34 @@ describe("admitOidc without LDAP", () => {
 
 describe("admitOidc with LDAP", () => {
   const claims = (uid: string, groups?: string[]): OidcClaims => ({ uid, name: uid, ...(groups && { groups }) });
-  const calls: string[][] = [];
+  const calls: unknown[][] = [];
   const members = new Set(["bob"]);
+  const admins = new Set(["carol"]);
   const deps = {
-    isMember: async (_l: unknown, group: string, uid: string) => {
-      calls.push([group, uid]);
-      return members.has(uid);
+    access: async (_l: unknown, access: { group: string; adminGroups: readonly string[] }, uid: string) => {
+      calls.push([access.group, [...access.adminGroups], uid]);
+      return { member: members.has(uid), admin: admins.has(uid) };
     },
   };
-  const cfg = () => cfgOf({ ldap: LDAP });
+  const cfg = () => cfgOf({ ldap: LDAP, adminGroups: ["fleet-admins"] });
 
-  test("carol is refused although her token says groups tabletop", async () => {
-    assert.equal(await admitOidc(cfg(), claims("carol", ["tabletop"]), deps), null);
+  test("dave is refused although his token says groups tabletop", async () => {
+    assert.equal(await admitOidc(cfg(), claims("dave", ["tabletop"]), deps), null);
   });
   test("bob is admitted although his token has no groups claim", async () => {
     assert.deepEqual(await admitOidc(cfg(), claims("bob"), deps), { uid: "bob", name: "bob", admin: false });
   });
-  test("the Directory is asked with the configured group and the uid", async () => {
+  test("the Directory is asked with the configured groups and the uid", async () => {
     calls.length = 0;
     await admitOidc(cfg(), claims("bob"), deps);
-    assert.deepEqual(calls, [["tabletop", "bob"]]);
+    assert.deepEqual(calls, [["tabletop", ["fleet-admins"], "bob"]]);
+  });
+  test("the Directory, not the token, makes an admin: carol is, dave with the group in his token is not", async () => {
+    assert.deepEqual(await admitOidc(cfg(), claims("carol"), deps), { uid: "carol", name: "carol", admin: true });
+    assert.equal(await admitOidc(cfg(), claims("dave", ["fleet-admins", "tabletop"]), deps), null);
   });
   test("a directory that cannot be reached propagates LdapUnavailable", async () => {
-    const down = { isMember: async () => { throw new LdapUnavailable("down"); } };
+    const down = { access: async () => { throw new LdapUnavailable("down"); } };
     await assert.rejects(admitOidc(cfg(), claims("bob"), down), LdapUnavailable);
   });
   test("with LDAP there is no warning", () => {
@@ -214,16 +229,16 @@ describe("admitOidc with LDAP", () => {
 });
 
 describe("admitOidc and reserved uids (R25)", () => {
-  const throwing = { isMember: async () => { throw new Error("the Directory must not be asked"); } };
+  const throwing = { access: async () => { throw new Error("the Directory must not be asked"); } };
   for (const uid of ["admin", "Admin", " ADMIN ", "tabletop-portal", "TABLETOP-Portal "]) {
     test(`${JSON.stringify(uid)} is refused before any directory call, with and without LDAP`, async () => {
-      const c: OidcClaims = { uid, name: "x", groups: ["tabletop"] };
-      assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), c, throwing), null);
-      assert.equal(await admitOidc(cfgOf(), c, throwing), null);
+      const c: OidcClaims = { uid, name: "x", groups: ["tabletop", "fleet-admins"] };
+      assert.equal(await admitOidc(cfgOf({ ldap: LDAP, adminGroups: ["fleet-admins"] }), c, throwing), null);
+      assert.equal(await admitOidc(cfgOf({ adminGroups: ["fleet-admins"] }), c, throwing), null);
     });
   }
   test("a token uid that differs from the Directory's uid in case is refused", async () => {
-    const exact = { isMember: async (_l: unknown, _g: string, uid: string) => uid === "bob" };
+    const exact = { access: async (_l: unknown, _a: unknown, uid: string) => ({ member: uid === "bob", admin: false }) };
     assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), { uid: "Bob", name: "x" }, exact), null);
     assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), { uid: " bob", name: "x" }, exact), null);
     assert.equal((await admitOidc(cfgOf({ ldap: LDAP }), { uid: "bob", name: "x" }, exact))?.uid, "bob");
@@ -244,6 +259,6 @@ describe("OIDC end to end: reserved accounts from the provider", () => {
     fx.loginAs = "admin";
     const s = await oidcStart(cfg, REDIRECT_URI, INSECURE);
     const claims = await oidcFinish(cfg, await fx.browse(s.url), s, INSECURE);
-    assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), claims, { isMember: async () => true }), null);
+    assert.equal(await admitOidc(cfgOf({ ldap: LDAP }), claims, { access: async () => ({ member: true, admin: true }) }), null);
   });
 });

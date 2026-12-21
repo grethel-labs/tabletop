@@ -228,3 +228,19 @@ test("a malformed trusted_proxies entry is a ConfigError naming trusted_proxies,
     );
   }
 });
+
+// --- admin_groups (docs/design-admins.md)
+
+test("admin_groups defaults to opstend-admins", () => {
+  assert.deepEqual(loadConfig(base).adminGroups, ["opstend-admins"]);
+});
+
+test("admin_groups is comma-separated and trimmed; a group listed twice counts once", () => {
+  assert.deepEqual(loadConfig({ ...base, TABLETOP_ADMIN_GROUPS: " fleet-admins , ops ,fleet-admins," }).adminGroups, ["fleet-admins", "ops"]);
+});
+
+test("admin_groups set but empty means only the emergency admin, and admin_password stays required", () => {
+  for (const empty of ["", "  ", " , "]) assert.deepEqual(loadConfig({ ...base, TABLETOP_ADMIN_GROUPS: empty }).adminGroups, [], JSON.stringify(empty));
+  const { TABLETOP_ADMIN_PASSWORD, ...rest } = base;
+  assert.throws(() => loadConfig({ ...rest, TABLETOP_ADMIN_GROUPS: "fleet-admins" }), /admin_password is required/);
+});

@@ -13,7 +13,7 @@ import { CampaignStore } from "../src/campaigns.ts";
 import type { Config } from "../src/config.ts";
 import { ensureLayout } from "../src/layout.ts";
 import { People } from "../src/people.ts";
-import type { AdminOps, AuthOps, TableOps } from "../src/ports.ts";
+import type { AdminOps, AuthOps, MemberGate, TableOps } from "../src/ports.ts";
 import type { Person, TableView } from "../src/rules.ts";
 import { type Brand, BRAND_DIR, readBrand } from "../src/brand.ts";
 import { buildServer } from "../src/web/server.ts";
@@ -28,6 +28,8 @@ const START = Date.parse("2026-12-19T10:00:00Z");
 
 const person = (uid: string, name: string): Person => ({ uid, name, admin: false });
 const GROUP = [person("alice", "Alice A"), person("bob", "Bob B")];
+// A Directory admin (docs/design-admins.md): in the admin group, not in the players' group.
+const CAROL: Person = { uid: "carol", name: "Carol C", admin: true };
 
 const unstubbed = (name: string) => async (): Promise<never> => {
   throw new Error(`${name} is not stubbed`);
@@ -58,6 +60,8 @@ interface Setup {
   auth?: Partial<AuthOps>;
   views?: TableView[];
   brand?: Brand;
+  members?: MemberGate;
+  admin?: Partial<AdminOps>;
 }
 
 function setup(o: Setup = {}) {
@@ -79,11 +83,12 @@ function setup(o: Setup = {}) {
     adminPassword: ADMIN_PASSWORD,
     portalKey: PORTAL_KEY,
     trustedProxies: [],
+    adminGroups: [],
     membershipRefreshMinutes: 15,
     dnd5e: { tag: "release-6.1.2", sha256: "x", size: 1 },
     ...o.cfg,
   };
-  const calls = { ldapSignIn: 0, load: [] as string[], unload: [] as string[], memberChanged: [] as string[], deleteIfUnloaded: [] as string[] };
+  const calls = { access: [] as unknown[], ldapSignIn: 0, load: [] as string[], unload: [] as string[], memberChanged: [] as string[], deleteIfUnloaded: [] as string[] };
   const views: TableView[] = o.views ?? [{ n: 1, users: 0 }, { n: 2, users: 0 }];
   // Campaigns the manager holds that views() does not show yet: a load in progress.
   const held = new Set<string>();
@@ -115,12 +120,13 @@ function setup(o: Setup = {}) {
     watch: () => undefined,
   };
   const auth: AuthOps = {
-    ldapSignIn: async (_cfg, _group, uid, password) => {
+    ldapSignIn: async (_cfg, access, uid, password) => {
       calls.ldapSignIn++;
-      return GROUP.find((p) => p.uid === uid && password === `pw-${uid}`) ?? null;
+      calls.access.push(access);
+      return [...GROUP, CAROL].find((p) => p.uid === uid && password === `pw-${uid}`) ?? null;
     },
     ldapMembers: async () => [...GROUP, person("admin", "Directory admin")],
-    ldapIsMember: async (_cfg, _group, uid) => GROUP.some((p) => p.uid === uid),
+    ldapAccess: async (_cfg, _access, uid) => ({ member: GROUP.some((p) => p.uid === uid), admin: false }),
     oidcStart: unstubbed("oidcStart"),
     oidcFinish: unstubbed("oidcFinish"),
     admitOidc: unstubbed("admitOidc"),
@@ -128,7 +134,7 @@ function setup(o: Setup = {}) {
   };
   const time = { now: START };
   const logs: string[] = [];
-  const app = buildServer({ cfg, layout, campaigns, tables, auth, people, admin: adminOps, brand: o.brand ?? readBrand(), clock: () => time.now, log: (l) => logs.push(l) });
+  const app = buildServer({ cfg, layout, campaigns, tables, auth, people, admin: { ...adminOps, ...o.admin }, brand: o.brand ?? readBrand(), clock: () => time.now, log: (l) => logs.push(l), ...(o.members && { members: o.members }) });
   return { app, cfg, layout, campaigns, people, calls, views, held, time, logs };
 }
 
@@ -949,10 +955,10 @@ test("a new campaign needs the person in the group now: the directory is asked; 
   let answer: boolean | "down" = false;
   const { app, campaigns } = setup({
     auth: {
-      ldapIsMember: async (_cfg, _group, uid) => {
+      ldapAccess: async (_cfg, _access, uid) => {
         asked.push(uid);
         if (answer === "down") throw new LdapUnavailable("the directory failed: ConnectionError");
-        return answer;
+        return { member: answer, admin: false };
       },
     },
   });
@@ -972,7 +978,7 @@ test("a new campaign needs the person in the group now: the directory is asked; 
 });
 
 test("without a Directory a new campaign asks no directory", async () => {
-  const { app, campaigns } = setup({ cfg: { ldap: undefined, ldapSource: undefined, signIn: [] }, auth: { ldapIsMember: unstubbed("ldapIsMember") } });
+  const { app, campaigns } = setup({ cfg: { ldap: undefined, ldapSource: undefined, signIn: [] }, auth: { ldapAccess: unstubbed("ldapAccess") } });
   // A person's session as an OIDC sign-in would issue it.
   const cookies = new Cookies(PORTAL_KEY, false, () => START, ADMIN_PASSWORD);
   const cookie = cookies.issueSession(person("alice", "Alice A")).split(";")[0]!;
@@ -1049,11 +1055,127 @@ test("an unload by someone who is not in the loaded campaign is refused", async 
   assert.deepEqual(calls.unload, []);
 });
 
-test("/admin is for the emergency admin only", async () => {
+test("/admin is for admins only, not for players", async () => {
   const { app } = setup();
   const alice = await signIn(app, "alice");
   assert.equal((await get(app, alice, "/admin")).statusCode, 403);
   assert.equal((await get(app, undefined, "/admin")).headers.location, "/signin");
+});
+
+// --- admins from Directory groups (docs/design-admins.md)
+
+test("the LDAP sign-in asks with the players' group and the admin groups", async () => {
+  const { app, calls } = setup({ cfg: { adminGroups: ["fleet-admins", "ops"] } });
+  await signIn(app, "alice");
+  assert.deepEqual(calls.access, [{ group: "tabletop", adminGroups: ["fleet-admins", "ops"] }]);
+});
+
+test("a Directory admin signs in with a person's session: the admin page, every campaign, and recorded in people.json", async () => {
+  const { app, people } = setup({ cfg: { adminGroups: ["fleet-admins"] } });
+  const alice = await signIn(app, "alice");
+  const id = await newCampaign(app, alice, "Alice's");
+  const carol = await signIn(app, "carol");
+  assert.equal((await get(app, carol, "/admin")).statusCode, 200);
+  assert.match((await get(app, carol, "/")).body, /<a href="\/admin">Admin<\/a>/);
+  assert.equal((await get(app, carol, `/campaigns/${id}`)).statusCode, 200);
+  assert.ok(people.list().some((p) => p.uid === "carol"), "carol was not recorded");
+});
+
+test("a Directory admin's session is a person's: a new emergency password does not end it, it ends the emergency admin's", async () => {
+  const one = new Cookies(PORTAL_KEY, false, () => START, ADMIN_PASSWORD);
+  const two = new Cookies(PORTAL_KEY, false, () => START, "another-admin-password-0123");
+  const carol = one.issueSession(CAROL).split(";")[0]!;
+  assert.deepEqual(two.session(carol) && { uid: two.session(carol)!.uid, admin: two.session(carol)!.admin }, { uid: "carol", admin: true });
+  const emergency = one.issueSession({ uid: "admin", name: "Administrator", admin: true }).split(";")[0]!;
+  assert.equal(one.session(emergency)?.admin, true);
+  assert.equal(two.session(emergency), undefined);
+});
+
+test("a person's session for a reserved uid is never accepted, admin or not", () => {
+  const cookies = new Cookies(PORTAL_KEY, false, () => START, ADMIN_PASSWORD);
+  for (const p of [person("admin", "x"), person("tabletop-portal", "x"), { uid: "tabletop-portal", name: "x", admin: true }, { uid: "Admin", name: "x", admin: true }]) {
+    assert.equal(cookies.session(cookies.issueSession(p).split(";")[0]!), undefined, JSON.stringify(p));
+  }
+});
+
+test("a Directory admin who left the admin groups is signed out at the refresh; the emergency admin never is", async () => {
+  const left: [string, number, boolean][] = [];
+  let gone = false;
+  const members: MemberGate = {
+    left: (uid, iat, admin) => {
+      left.push([uid, iat, admin]);
+      return gone && uid === "carol";
+    },
+    watch: () => undefined,
+  };
+  const { app, logs } = setup({ cfg: { adminGroups: ["fleet-admins"] }, members });
+  const carol = await signIn(app, "carol");
+  const admin = await signInAdmin(app);
+  assert.equal((await get(app, carol, "/admin")).statusCode, 200);
+  assert.ok(left.some(([uid, , a]) => uid === "carol" && a), "the gate was not asked about carol as an admin");
+  gone = true;
+  const res = await get(app, carol, "/admin");
+  assert.equal(res.statusCode, 303);
+  assert.equal(res.headers.location, "/signin?notice=left-admins");
+  assert.match((await get(app, undefined, "/signin?notice=left-admins")).body, /You are no longer an admin\./);
+  assert.match(cookieLine(res, "tt")!, /Max-Age=0/);
+  assert.ok(logs.includes("session: carol is no longer in an admin group; signed out"), logs.join("\n"));
+  assert.equal((await get(app, admin, "/admin")).statusCode, 200);
+  assert.ok(!left.some(([uid]) => uid === "admin"), "the gate was asked about the emergency admin");
+});
+
+test("a Directory admin may create a campaign; the Directory is asked whether they may still come in", async () => {
+  const asked: string[] = [];
+  const { app, campaigns } = setup({
+    cfg: { adminGroups: ["fleet-admins"] },
+    auth: {
+      ldapAccess: async (_cfg, _access, uid) => {
+        asked.push(uid);
+        return { member: false, admin: uid === "carol" };
+      },
+    },
+  });
+  const carol = await signIn(app, "carol");
+  assert.match((await get(app, carol, "/")).body, /action="\/campaigns"/);
+  assert.equal((await post(app, carol, "/campaigns", { title: "Carol's" })).statusCode, 303);
+  assert.deepEqual(asked, ["carol"]);
+  assert.equal(campaigns.list()[0]?.owner, "carol");
+});
+
+test("a Directory admin sees Join on a running campaign; the emergency admin does not", async () => {
+  const { app, views } = setup({ cfg: { adminGroups: ["fleet-admins"] } });
+  const alice = await signIn(app, "alice");
+  const id = await newCampaign(app, alice, "Running");
+  views[0]!.campaignId = id;
+  const join = new RegExp(`action="/campaigns/${id}/join"`);
+  assert.match((await get(app, await signIn(app, "carol"), "/")).body, join);
+  assert.doesNotMatch((await get(app, await signInAdmin(app), "/")).body, join);
+});
+
+test("a Directory admin passes Join's admin check; the emergency admin is refused there", async () => {
+  const s = setup({ cfg: { adminGroups: ["fleet-admins"] } });
+  const alice = await signIn(s.app, "alice");
+  const id = await newCampaign(s.app, alice, "Running");
+  s.views[0]!.campaignId = id;
+  // The stub manager has no table objects, so a Join that passes the checks stops at "Not running".
+  const carol = await post(s.app, await signIn(s.app, "carol"), `/campaigns/${id}/join`);
+  assert.equal(carol.statusCode, 409, carol.body);
+  const admin = await post(s.app, await signInAdmin(s.app), `/campaigns/${id}/join`);
+  assert.equal(admin.statusCode, 403);
+  assert.match(admin.body, /The emergency admin does not play/);
+});
+
+test("the admin page names the admin groups and the ones the Directory does not have", async () => {
+  const status = adminOps.status();
+  const { app } = setup({
+    cfg: { adminGroups: ["fleet-admins", "ops"] },
+    admin: { status: () => ({ ...status, membership: { at: "2026-12-21T10:00:00.000Z", missing: ["ops"] } }) },
+  });
+  const page = (await get(app, await signIn(app, "carol"), "/admin")).body;
+  assert.match(page, /Admin groups: fleet-admins, ops\./);
+  assert.match(page, /Not found in the Directory, counted as empty: ops\./);
+  const none = setup({ cfg: { adminGroups: [] } });
+  assert.match((await get(none.app, await signInAdmin(none.app), "/admin")).body, /Admin groups: none; only the emergency admin is an admin\./);
 });
 
 test("the stylesheet needs no session", async () => {

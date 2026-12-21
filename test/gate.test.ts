@@ -99,6 +99,7 @@ async function setup() {
     adminPassword: SECRETS.adminPassword,
     portalKey: SECRETS.portalKey,
     trustedProxies: [],
+    adminGroups: [],
     membershipRefreshMinutes: 15,
     dnd5e: { tag: "release-6.1.2", sha256: "x", size: 1 },
   };
@@ -125,9 +126,9 @@ async function setup() {
   };
   const auth: AuthOps = {
     // Everyone signs in with "pw-<uid>" while the group lists them.
-    ldapSignIn: async (_cfg, _group, uid, password) => ((await members()).find((p) => p.uid === uid && password === `pw-${uid}`) ?? null),
+    ldapSignIn: async (_cfg, _access, uid, password) => ((await members()).find((p) => p.uid === uid && password === `pw-${uid}`) ?? null),
     ldapMembers: members,
-    ldapIsMember: async (_cfg, _group, uid) => (await members()).some((p) => p.uid === uid),
+    ldapAccess: async (_cfg, _access, uid) => ({ member: (await members()).some((p) => p.uid === uid), admin: false }),
     oidcStart: unstubbed,
     oidcFinish: unstubbed,
     admitOidc: unstubbed,

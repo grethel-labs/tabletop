@@ -108,6 +108,10 @@ export function adminRoutes(app: FastifyInstance, web: Web): void {
       : st.membership
         ? html`Last membership refresh: ${st.membership.at}.${st.membership.error ? html` Error: ${st.membership.error}` : ""}`
         : "No membership refresh yet.";
+    const missing = st.membership?.missing ?? [];
+    const groups = web.cfg.adminGroups.length === 0
+      ? "Admin groups: none; only the emergency admin is an admin."
+      : html`Admin groups: ${web.cfg.adminGroups.join(", ")}.${missing.length > 0 ? html` Not found in the Directory, counted as empty: ${missing.join(", ")}.` : ""}`;
     const table = (t: (typeof views)[number]): Html => {
       const setup = st.tables.find((x) => x.n === t.n);
       const license = setup
@@ -164,6 +168,7 @@ ${st.modules.length > 0
 <section class="card">
 <h2>Directory</h2>
 <p>${refresh}</p>
+<p>${groups}</p>
 </section>
 <section class="card">
 <h2>Campaigns</h2>

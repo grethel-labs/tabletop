@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { adminSignIn } from "../../auth/admin.ts";
 import { LdapUnavailable } from "../../auth/ldap.ts";
 import { OidcRefused, OidcUnavailable } from "../../auth/oidc.ts";
-import type { Person } from "../../rules.ts";
+import { isEmergencyAdmin, type Person } from "../../rules.ts";
 import { document, html, type Html, raw } from "../html.ts";
 import { DIRECTORY_DOWN, noticeOf, type Web } from "../context.ts";
 import { newToken, sameToken } from "../session.ts";
@@ -51,15 +51,16 @@ function formOk(web: Web, req: FastifyRequest): boolean {
 }
 
 // people.json only feeds the member picker and display names: a damaged file never blocks a sign-in.
+// A Directory admin is a person and is recorded; the emergency admin is not.
 function finish(web: Web, reply: FastifyReply, p: Person, how: string): FastifyReply {
-  if (!p.admin) {
+  if (!isEmergencyAdmin(p)) {
     try {
       web.people.record(p, new Date(web.clock()));
     } catch (e) {
       web.log(`people: people.json cannot be written: ${e instanceof Error ? e.name : "error"}`);
     }
   }
-  web.log(`signin: ${how}: ${p.uid} signed in`);
+  web.log(`signin: ${how}: ${p.uid} signed in${p.admin && !isEmergencyAdmin(p) ? " as an admin" : ""}`);
   // Foundry sessions an earlier person left in this browser go with the sign-in.
   reply.header("set-cookie", [web.cookies.issueSession(p), ...web.tableCookies]);
   return reply.redirect("/", 303);
@@ -86,7 +87,7 @@ export function signinRoutes(app: FastifyInstance, web: Web): void {
     }
     let p: Person | null;
     try {
-      p = await web.auth.ldapSignIn(ldap, web.cfg.group, uid, password);
+      p = await web.auth.ldapSignIn(ldap, { group: web.cfg.group, adminGroups: web.cfg.adminGroups }, uid, password);
     } catch (e) {
       if (!(e instanceof LdapUnavailable)) throw e;
       web.log(`signin: ldap: the directory cannot be reached: ${e.message}`);

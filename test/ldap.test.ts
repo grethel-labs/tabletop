@@ -7,7 +7,7 @@ import {
 } from "ldapts";
 import type { LdapConfig } from "../src/config.ts";
 import { adminSignIn, RESERVED_UIDS } from "../src/auth/admin.ts";
-import { escapeFilter, isUserRefusal, ldapIsMember, ldapMembers, ldapSignIn, LdapUnavailable } from "../src/auth/ldap.ts";
+import { escapeFilter, GroupNotFound, isUserRefusal, ldapAccess, ldapIsMember, ldapMembers, ldapSignIn, LdapUnavailable } from "../src/auth/ldap.ts";
 import { RateLimit } from "../src/auth/ratelimit.ts";
 import { findSlapd, startLdap, type LdapFixture } from "./fixtures/ldap/slapd.ts";
 
@@ -15,6 +15,9 @@ const REQUIRED = process.env.TABLETOP_TEST_LDAP === "1";
 const HAVE_SLAPD = findSlapd() !== undefined;
 if (!HAVE_SLAPD) console.log("note: slapd not found, the LDAP tests are skipped");
 const skip = !HAVE_SLAPD && !REQUIRED;
+// Who is let in: the players' group, no admin groups (as in 0.1.0), or with them.
+const PLAYERS = { group: "tabletop", adminGroups: [] };
+const ADMINS = { group: "tabletop", adminGroups: ["fleet-admins"] };
 
 test("slapd is present when TABLETOP_TEST_LDAP=1", () => {
   if (REQUIRED) assert.ok(HAVE_SLAPD, "TABLETOP_TEST_LDAP=1 but slapd was not found");
@@ -33,7 +36,7 @@ describe("LDAP", { skip }, () => {
   });
 
   test("alice signs in", async () => {
-    assert.deepEqual(await ldapSignIn(cfg, "tabletop", "alice", "alice-test-password"), {
+    assert.deepEqual(await ldapSignIn(cfg, PLAYERS, "alice", "alice-test-password"), {
       uid: "alice",
       name: "Alice Archer",
       admin: false,
@@ -41,27 +44,27 @@ describe("LDAP", { skip }, () => {
   });
 
   test("carol, who is not in the group, gets null", async () => {
-    assert.equal(await ldapSignIn(cfg, "tabletop", "carol", "carol-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "carol", "carol-test-password"), null);
   });
 
   test("a wrong password and an unknown uid get null", async () => {
-    assert.equal(await ldapSignIn(cfg, "tabletop", "alice", "nope"), null);
-    assert.equal(await ldapSignIn(cfg, "tabletop", "nobody", "x"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "alice", "nope"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "nobody", "x"), null);
   });
 
   test("a filter-injection uid gets null and is escaped", async () => {
-    assert.equal(await ldapSignIn(cfg, "tabletop", "*)(uid=*", "alice-test-password"), null);
-    assert.equal(await ldapSignIn(cfg, "tabletop", "*", "alice-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "*)(uid=*", "alice-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "*", "alice-test-password"), null);
     assert.equal(escapeFilter("*)(uid=*"), "\\2a\\29\\28uid=\\2a");
   });
 
   test("an empty password gets null, also for the unlocked-looking uid", async () => {
-    assert.equal(await ldapSignIn(cfg, "tabletop", "alice", ""), null);
-    assert.equal(await ldapSignIn(cfg, "tabletop", "dave", ""), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "alice", ""), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "dave", ""), null);
   });
 
   test("dave, who is locked, gets null", async () => {
-    assert.equal(await ldapSignIn(cfg, "tabletop", "dave", "anything"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "dave", "anything"), null);
   });
 
   test("ldapMembers returns alice and bob", async () => {
@@ -91,13 +94,13 @@ describe("LDAP", { skip }, () => {
 
   test("a wrong service password is LdapUnavailable, not a refusal", async () => {
     const bad = { ...cfg, bindPassword: "wrong" };
-    await assert.rejects(ldapSignIn(bad, "tabletop", "alice", "alice-test-password"), LdapUnavailable);
+    await assert.rejects(ldapSignIn(bad, PLAYERS, "alice", "alice-test-password"), LdapUnavailable);
     await assert.rejects(ldapMembers(bad, "tabletop"), LdapUnavailable);
   });
 
   test("a server certificate not signed by the given CA is LdapUnavailable", async () => {
     const wrong = { ...cfg, ca: fx.otherCa };
-    await assert.rejects(ldapSignIn(wrong, "tabletop", "alice", "alice-test-password"), LdapUnavailable);
+    await assert.rejects(ldapSignIn(wrong, PLAYERS, "alice", "alice-test-password"), LdapUnavailable);
     await assert.rejects(ldapMembers(wrong, "tabletop"), LdapUnavailable);
     await assert.rejects(ldapIsMember(wrong, "tabletop", "alice"), LdapUnavailable);
   });
@@ -111,9 +114,9 @@ describe("LDAP", { skip }, () => {
     const second = await startLdap();
     try {
       const down: LdapConfig = { url: second.url, ca: second.ca, bindDn: second.bindDn, bindPassword: second.bindPassword, userBase: second.userBase, groupBase: second.groupBase };
-      assert.ok(await ldapSignIn(down, "tabletop", "alice", "alice-test-password"));
+      assert.ok(await ldapSignIn(down, PLAYERS, "alice", "alice-test-password"));
       await second.stop();
-      await assert.rejects(ldapSignIn(down, "tabletop", "alice", "alice-test-password"), LdapUnavailable);
+      await assert.rejects(ldapSignIn(down, PLAYERS, "alice", "alice-test-password"), LdapUnavailable);
       await assert.rejects(ldapMembers(down, "tabletop"), LdapUnavailable);
       await assert.rejects(ldapIsMember(down, "tabletop", "alice"), LdapUnavailable);
     } finally {
@@ -124,14 +127,14 @@ describe("LDAP", { skip }, () => {
   test("userBase written with spaces after the commas still finds the members", async () => {
     const spaced = { ...cfg, userBase: cfg.userBase.replaceAll(",", ", "), groupBase: cfg.groupBase.replaceAll(",", ", ") };
     assert.deepEqual((await ldapMembers(spaced, "tabletop")).map((p) => p.uid).sort(), ["alice", "bob"]);
-    assert.ok(await ldapSignIn(spaced, "tabletop", "alice", "alice-test-password"));
+    assert.ok(await ldapSignIn(spaced, PLAYERS, "alice", "alice-test-password"));
     assert.equal(await ldapIsMember(spaced, "tabletop", "bob"), true);
   });
 
   test("reserved uids are never admitted: admin is in the group but refused", async () => {
     assert.deepEqual([...RESERVED_UIDS].sort(), ["admin", "tabletop-portal"]);
-    assert.equal(await ldapSignIn(cfg, "tabletop", "admin", "admin-ldap-test-password"), null);
-    assert.equal(await ldapSignIn(cfg, "tabletop", "ADMIN", "admin-ldap-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "admin", "admin-ldap-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "ADMIN", "admin-ldap-test-password"), null);
     assert.equal(await ldapIsMember(cfg, "tabletop", "admin"), false);
     assert.equal(await ldapIsMember(cfg, "tabletop", "tabletop-portal"), false);
     assert.ok(!(await ldapMembers(cfg, "tabletop")).some((p) => p.uid === "admin"));
@@ -176,15 +179,63 @@ describe("LDAP", { skip }, () => {
   });
 
   test("the reserved check also covers the entry found, not only the typed uid", async () => {
-    assert.equal(await ldapSignIn(cfg, "tabletop", "admin ", "admin-ldap-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "admin ", "admin-ldap-test-password"), null);
     assert.equal(await ldapIsMember(cfg, "tabletop", "admin "), false);
     assert.equal(await ldapIsMember(cfg, "tabletop", "ADMIN"), false);
   });
 
   test("a missing group refuses sign-in and membership, and ldapMembers throws", async () => {
-    assert.equal(await ldapSignIn(cfg, "missing", "alice", "alice-test-password"), null);
+    assert.equal(await ldapSignIn(cfg, { group: "missing", adminGroups: [] }, "alice", "alice-test-password"), null);
     assert.equal(await ldapIsMember(cfg, "missing", "alice"), false);
     await assert.rejects(ldapMembers(cfg, "missing"), LdapUnavailable);
+  });
+
+  // --- admin groups (docs/design-admins.md)
+
+  test("a direct member of an admin group signs in as admin, even outside the players' group", async () => {
+    assert.deepEqual(await ldapSignIn(cfg, ADMINS, "carol", "carol-test-password"), { uid: "carol", name: "Carol Cooper", admin: true });
+    assert.deepEqual(await ldapSignIn(cfg, ADMINS, "bob", "bob-test-password"), { uid: "bob", name: "Bob Brewer", admin: true });
+    assert.deepEqual(await ldapSignIn(cfg, ADMINS, "alice", "alice-test-password"), { uid: "alice", name: "Alice Archer", admin: false });
+  });
+
+  test("an admin still needs the right password", async () => {
+    assert.equal(await ldapSignIn(cfg, ADMINS, "carol", "nope"), null);
+  });
+
+  test("without admin groups an admin-group member outside the players' group is refused", async () => {
+    assert.equal(await ldapSignIn(cfg, PLAYERS, "carol", "carol-test-password"), null);
+    assert.equal((await ldapSignIn(cfg, PLAYERS, "bob", "bob-test-password"))?.admin, false);
+  });
+
+  test("an admin group that does not exist counts as empty and stops nothing", async () => {
+    assert.equal(await ldapSignIn(cfg, { group: "tabletop", adminGroups: ["no-such-group"] }, "carol", "carol-test-password"), null);
+    assert.equal((await ldapSignIn(cfg, { group: "tabletop", adminGroups: ["no-such-group"] }, "alice", "alice-test-password"))?.admin, false);
+    assert.equal((await ldapSignIn(cfg, { group: "tabletop", adminGroups: ["no-such-group", "fleet-admins"] }, "carol", "carol-test-password"))?.admin, true);
+  });
+
+  test("only direct members of an admin group are admins: a group inside it does not count", async () => {
+    // outside holds the group other, which holds carol.
+    assert.equal(await ldapSignIn(cfg, { group: "tabletop", adminGroups: ["outside"] }, "carol", "carol-test-password"), null);
+  });
+
+  test("the Directory's admin person stays refused through an admin group", async () => {
+    assert.equal(await ldapSignIn(cfg, { group: "tabletop", adminGroups: ["onlyadmin"] }, "admin", "admin-ldap-test-password"), null);
+    assert.deepEqual(await ldapAccess(cfg, { group: "tabletop", adminGroups: ["onlyadmin"] }, "admin"), { member: false, admin: false });
+  });
+
+  test("ldapAccess: member and admin for the exact uid only", async () => {
+    assert.deepEqual(await ldapAccess(cfg, ADMINS, "carol"), { member: false, admin: true });
+    assert.deepEqual(await ldapAccess(cfg, ADMINS, "bob"), { member: true, admin: true });
+    assert.deepEqual(await ldapAccess(cfg, ADMINS, "alice"), { member: true, admin: false });
+    assert.deepEqual(await ldapAccess(cfg, ADMINS, "Carol"), { member: false, admin: false });
+    assert.deepEqual(await ldapAccess(cfg, ADMINS, "nobody"), { member: false, admin: false });
+    assert.deepEqual(await ldapAccess(cfg, { group: "tabletop", adminGroups: ["no-such-group"] }, "carol"), { member: false, admin: false });
+  });
+
+  test("ldapMembers of a group that does not exist throws GroupNotFound, an LdapUnavailable", async () => {
+    await assert.rejects(ldapMembers(cfg, "no-such-group"), (e: unknown) => e instanceof GroupNotFound && e instanceof LdapUnavailable);
+    await assert.rejects(ldapMembers({ ...cfg, bindPassword: "wrong" }, "fleet-admins"), (e: unknown) => e instanceof LdapUnavailable && !(e instanceof GroupNotFound));
+    assert.deepEqual((await ldapMembers(cfg, "fleet-admins")).map((p) => p.uid).sort(), ["bob", "carol"]);
   });
 });
 

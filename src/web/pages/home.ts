@@ -1,8 +1,9 @@
 // Home: my campaigns (role, where it runs, Join or Load), the tables, a new campaign; and unload.
-// The admin never plays (plan 2): no Join for them.
+// The emergency admin never plays (plan 2): no Join and no new campaign for them. An admin from a
+// Directory group is a person and does both.
 import type { FastifyInstance } from "fastify";
 import type { Campaign } from "../../campaigns.ts";
-import { canSee, canUnload, type Person, type TableView } from "../../rules.ts";
+import { canSee, canUnload, isEmergencyAdmin, type Person, type TableView } from "../../rules.ts";
 import { csrfField, document, html, type Html, message, type Viewer } from "../html.ts";
 import { BLOCKED, noticeOf, personOf, ROLE_NAMES, viewer, type Web } from "../context.ts";
 
@@ -16,7 +17,7 @@ function campaignRow(p: Person, v: Viewer, c: Campaign, views: TableView[]): Htm
   // The picker starts on the first free table; with none free the browser shows the first one.
   const free = usable.find((t) => t.campaignId === undefined)?.n;
   const action = at
-    ? p.admin
+    ? isEmergencyAdmin(p)
       ? ""
       : html`<form method="post" action="/campaigns/${c.id}/join" class="inline">${csrfField(v)}<button class="primary">Join</button></form>`
     : usable.length > 0
@@ -66,7 +67,7 @@ ${views.length > 0
   ? html`<table><tbody>${views.map((t) => tableRow(p, v, t, t.campaignId ? byId.get(t.campaignId) : undefined))}</tbody></table>`
   : html`<p class="muted empty">No tables: the portal has no license keys.</p>`}
 </section>
-${p.admin
+${isEmergencyAdmin(p)
   ? ""
   : html`<section class="card">
 <h2>New campaign</h2>

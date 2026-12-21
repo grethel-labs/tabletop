@@ -2,7 +2,7 @@
 // stylesheet, and the page routes from ./pages.
 import formbody from "@fastify/formbody";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { ldapIsMember, ldapMembers, ldapSignIn } from "../auth/ldap.ts";
+import { ldapAccess, ldapMembers, ldapSignIn } from "../auth/ldap.ts";
 import { admitOidc, oidcFinish, oidcStart } from "../auth/oidc.ts";
 import { RateLimit } from "../auth/ratelimit.ts";
 import type { CampaignStore } from "../campaigns.ts";
@@ -12,7 +12,8 @@ import type { Layout } from "../layout.ts";
 import type { People } from "../people.ts";
 import { type AdminOps, type AuthOps, type MemberGate, type TableOps, TableRefused } from "../ports.ts";
 import { attachProxy } from "../proxy.ts";
-import { LEFT_GROUP, viewer, type Web } from "./context.ts";
+import { isEmergencyAdmin } from "../rules.ts";
+import { LEFT_ADMINS, LEFT_GROUP, viewer, type Web } from "./context.ts";
 import { type Html, message, SECURITY_HEADERS, withBrand } from "./html.ts";
 import { adminRoutes } from "./pages/admin.ts";
 import { campaignRoutes } from "./pages/campaign.ts";
@@ -42,7 +43,7 @@ export interface WebDeps {
 }
 
 // The sign-in functions main passes as deps.auth.
-export const directoryAuth: AuthOps = { ldapSignIn, ldapMembers, ldapIsMember, oidcStart, oidcFinish, admitOidc };
+export const directoryAuth: AuthOps = { ldapSignIn, ldapMembers, ldapAccess, oidcStart, oidcFinish, admitOidc };
 
 function makeWeb(deps: WebDeps): Web {
   const cookies = new Cookies(deps.cfg.portalKey, deps.cfg.publicUrl.startsWith("https:"), deps.clock, deps.cfg.adminPassword);
@@ -56,8 +57,9 @@ function makeWeb(deps: WebDeps): Web {
   const send = (reply: FastifyReply, status: number, page: Html): FastifyReply =>
     reply.code(status).headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(withBrand(page.value, brand));
   const log = deps.log ?? ((line: string) => console.log(line));
-  // A genuine session ends once its person has left the group (never the admin's).
-  const valid = (s: Session): boolean => s.admin || !deps.members?.left(s.uid, s.iat);
+  // A genuine session ends once its person has left the group, or an admin's once they left the
+  // admin groups (never the emergency admin's).
+  const valid = (s: Session): boolean => isEmergencyAdmin(s) || !deps.members?.left(s.uid, s.iat, s.admin);
   const session = (req: FastifyRequest): Session | undefined => {
     const s = cookies.session(req.headers.cookie);
     return s && valid(s) ? s : undefined;
@@ -71,9 +73,9 @@ function makeWeb(deps: WebDeps): Web {
   const signOutLeft = (req: FastifyRequest, reply: FastifyReply): boolean => {
     const s = cookies.session(req.headers.cookie);
     if (!s || valid(s)) return false;
-    log(`session: ${s.uid} is no longer in the group; signed out`);
+    log(`session: ${s.uid} is no longer in ${s.admin ? "an admin group" : "the group"}; signed out`);
     reply.header("set-cookie", [cookies.clear("session"), ...tableCookies]);
-    reply.redirect(`/signin?notice=${LEFT_GROUP}`, 303);
+    reply.redirect(`/signin?notice=${s.admin ? LEFT_ADMINS : LEFT_GROUP}`, 303);
     return true;
   };
   return {

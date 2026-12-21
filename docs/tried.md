@@ -177,5 +177,16 @@ fixtures:
   - Foundry's reduced environment.
 
   They are tested against the fake.
+- Admins from Directory groups ([design-admins.md](design-admins.md), `admin_groups`). Only
+  tests cover them:
+  - sign-in through admin groups, a missing admin group, nested groups and the reserved
+    `admin`: against the slapd fixture;
+  - OIDC with and without a Directory: with stubbed claims and a stubbed Directory;
+  - the session rules and the sign-out of an admin who left: in the web layer with a stubbed
+    membership gate, and in the refresh with stubbed group reads;
+  - a non-member admin's Gamemaster user, and its block when they leave: against the fake
+    Foundry.
+
+  Not tried: FreeIPA or OpsTend's `opstend-admins`, the real Foundry, and a browser.
 - The image, the OpsTend adapter and the installer are tried by the delivery
   ([delivery-tried.md](delivery-tried.md)).

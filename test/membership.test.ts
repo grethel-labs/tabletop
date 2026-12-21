@@ -8,7 +8,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { io, type Socket } from "socket.io-client";
-import { LdapUnavailable, type ldapMembers } from "../src/auth/ldap.ts";
+import { GroupNotFound, LdapUnavailable, type ldapMembers } from "../src/auth/ldap.ts";
 import { CampaignStore, type Role } from "../src/campaigns.ts";
 import type { Config } from "../src/config.ts";
 import { JoinRefused, serverJoin } from "../src/foundry/live.ts";
@@ -53,6 +53,7 @@ function setup(o: { cfg?: Partial<Config>; group: Members }) {
     adminPassword: "admin-password-for-tests",
     portalKey: KEY,
     trustedProxies: [],
+    adminGroups: [],
     membershipRefreshMinutes: 15,
     dnd5e: { tag: "release-6.1.2", sha256: "x", size: 1 },
     ...o.cfg,
@@ -205,24 +206,24 @@ test("left: a session issued before a good read that does not list its person; a
   });
   let changes = 0;
   membership.watch(() => changes++);
-  assert.equal(membership.left("bob", 0), false, "refused before any read");
+  assert.equal(membership.left("bob", 0, false), false, "refused before any read");
   await membership.refresh();
-  assert.equal(membership.left("bob", 0), false, "refused while the directory never answered");
+  assert.equal(membership.left("bob", 0, false), false, "refused while the directory never answered");
   group = [alice, bob];
   await membership.refresh();
   assert.equal(changes, 1);
-  assert.equal(membership.left("bob", AT - 1), false);
+  assert.equal(membership.left("bob", AT - 1, false), false);
   group = [alice];
   await membership.refresh();
   assert.equal(changes, 2);
-  assert.equal(membership.left("bob", AT - 1), true, "bob left and keeps his session");
-  assert.equal(membership.left("bob", 0), true, "a cookie from before sessions carried iat");
-  assert.equal(membership.left("bob", AT), false, "a session issued after the read was refused");
-  assert.equal(membership.left("alice", AT - 1), false);
+  assert.equal(membership.left("bob", AT - 1, false), true, "bob left and keeps his session");
+  assert.equal(membership.left("bob", 0, false), true, "a cookie from before sessions carried iat");
+  assert.equal(membership.left("bob", AT, false), false, "a session issued after the read was refused");
+  assert.equal(membership.left("alice", AT - 1, false), false);
   group = "down";
   await membership.refresh();
-  assert.equal(membership.left("bob", AT - 1), true, "a failed read let bob back in");
-  assert.equal(membership.left("alice", AT - 1), false, "a failed read locked alice out");
+  assert.equal(membership.left("bob", AT - 1, false), true, "a failed read let bob back in");
+  assert.equal(membership.left("alice", AT - 1, false), false, "a failed read locked alice out");
   group = [alice];
   await membership.refresh();
   assert.equal(changes, 2, "a read without a change was announced");
@@ -231,7 +232,7 @@ test("left: a session issued before a good read that does not list its person; a
 test("left: without a Directory nobody is refused", async () => {
   const { membership } = setup({ cfg: { ldap: undefined, ldapSource: undefined, oidc: OIDC, signIn: ["oidc"] }, group: async () => [] });
   await membership.refresh();
-  assert.equal(membership.left("bob", 0), false);
+  assert.equal(membership.left("bob", 0, false), false);
 });
 
 test("the last good read gives each member's name from the Directory", async () => {
@@ -249,4 +250,109 @@ test("the last good read gives each member's name from the Directory", async () 
   group = "down";
   await membership.refresh();
   assert.equal(membership.name("bob"), "Bob Builder", "a failed read forgot the names");
+});
+
+// --- admins from Directory groups (docs/design-admins.md)
+
+const carol: Person = { uid: "carol", name: "Carol", admin: false };
+const ADMINS = { adminGroups: ["fleet-admins", "ops"] };
+
+test("the refresh reads the players' group and every admin group", async () => {
+  const { membership, calls } = setup({ cfg: ADMINS, group: async (_l, name) => (name === "fleet-admins" ? [carol] : name === "tabletop" ? [alice] : []) });
+  await membership.refresh();
+  assert.deepEqual(calls, ["ldaps://ldap.test tabletop", "ldaps://ldap.test fleet-admins", "ldaps://ldap.test ops"]);
+  assert.deepEqual(membership.last(), { at: "2026-12-20T10:00:00.000Z" });
+});
+
+test("left: an admin's session ends when they leave the admin groups, a player's when they leave both groups", async () => {
+  const AT = Date.parse("2026-12-20T10:00:00Z");
+  let players: Person[] = [alice];
+  let admins: Person[] = [carol, alice];
+  const { membership } = setup({ cfg: ADMINS, group: async (_l, name) => (name === "tabletop" ? players : name === "fleet-admins" ? admins : []) });
+  await membership.refresh();
+  assert.equal(membership.left("carol", AT - 1, true), false, "carol is an admin");
+  assert.equal(membership.left("carol", AT - 1, false), false, "an admin-group member is let in as a player too");
+  assert.equal(membership.left("alice", AT - 1, true), false);
+  admins = [carol];
+  await membership.refresh();
+  assert.equal(membership.left("alice", AT - 1, true), true, "alice left the admin groups and kept her admin session");
+  assert.equal(membership.left("alice", AT - 1, false), false, "alice is still a player");
+  assert.equal(membership.left("alice", AT, true), false, "a session issued after the read");
+  admins = [];
+  players = [alice];
+  await membership.refresh();
+  assert.equal(membership.left("carol", AT - 1, true), true);
+  assert.equal(membership.left("carol", AT - 1, false), true, "carol is in neither group");
+});
+
+test("an admin group that does not exist counts as empty: the refresh goes on and names it", async () => {
+  const { membership, logs } = setup({
+    cfg: ADMINS,
+    group: async (_l, name) => {
+      if (name === "ops") throw new GroupNotFound("ops");
+      return name === "tabletop" ? [alice] : [carol];
+    },
+  });
+  await membership.refresh();
+  assert.deepEqual(membership.last(), { at: "2026-12-20T10:00:00.000Z", missing: ["ops"] });
+  assert.equal(membership.left("carol", 0, true), false, "the other admin group was ignored");
+  assert.ok(logs.some((l) => l === "membership: the admin group ops was not found; it counts as empty"), logs.join("\n"));
+});
+
+test("an admin group that cannot be read fails the whole refresh: nothing changes, nobody is signed out", async () => {
+  let down = false;
+  const { store, membership } = setup({
+    cfg: ADMINS,
+    group: async (_l, name) => {
+      if (down && name === "ops") throw new LdapUnavailable("the directory failed: ConnectionError");
+      return name === "tabletop" ? [alice] : name === "fleet-admins" ? [carol] : [];
+    },
+  });
+  await membership.refresh();
+  const one = campaign(store, { alice: "gm", bob: "player" });
+  const before = store.get(one);
+  down = true;
+  await membership.refresh();
+  assert.deepEqual(membership.last(), { at: "2026-12-20T10:00:00.000Z", error: "the directory failed: ConnectionError" });
+  assert.deepEqual(store.get(one), before, "a failed read removed bob");
+  assert.equal(membership.left("carol", 0, true), false);
+});
+
+test("the players' group missing still fails the refresh, admin groups or not", async () => {
+  const { membership } = setup({
+    cfg: ADMINS,
+    group: async (_l, name) => {
+      if (name === "tabletop") throw new GroupNotFound("tabletop");
+      return [carol];
+    },
+  });
+  await membership.refresh();
+  assert.deepEqual(membership.last(), { at: "2026-12-20T10:00:00.000Z", error: "the group was not found" });
+});
+
+test("a campaign member who is only in an admin group stays a member", async () => {
+  const { store, membership } = setup({ cfg: ADMINS, group: async (_l, name) => (name === "tabletop" ? [alice] : name === "ops" ? [carol] : []) });
+  const one = campaign(store, { alice: "gm", carol: "player", bob: "player" });
+  await membership.refresh();
+  assert.deepEqual(store.get(one)!.members, { alice: "gm", carol: "player", bob: "removed" });
+});
+
+test("a change in the admin groups alone is announced, and the tables drop admins who left", async () => {
+  let admins: Person[] = [carol];
+  const { manager, membership } = setup({ cfg: ADMINS, group: async (_l, name) => (name === "tabletop" ? [alice] : name === "fleet-admins" ? admins : []) });
+  const kept: string[][] = [];
+  manager.dropGuests = async (keep) => {
+    kept.push(["carol", "dave"].filter(keep));
+  };
+  let changes = 0;
+  membership.watch(() => changes++);
+  await membership.refresh();
+  assert.equal(changes, 1);
+  admins = [carol];
+  await membership.refresh();
+  assert.equal(changes, 1, "a read without a change was announced");
+  admins = [];
+  await membership.refresh();
+  assert.equal(changes, 2);
+  assert.deepEqual(kept, [["carol"], ["carol"], []]);
 });
