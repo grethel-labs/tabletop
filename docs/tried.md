@@ -188,5 +188,16 @@ fixtures:
     Foundry.
 
   Not tried: FreeIPA or OpsTend's `opstend-admins`, the real Foundry, and a browser.
+- The outbound proxy (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, as OpsTend sets them). Only
+  tests cover it (`test/egress.test.ts`), each against a small proxy in the test that records
+  what it is asked for and refuses it:
+  - the release download (`foundryvtt.com`), the dnd5e download (`github.com`) and the OIDC
+    discovery ask the proxy for a tunnel to their host;
+  - plain http goes to `HTTP_PROXY` as a proxy request; a host in `NO_PROXY` and every request
+    without the variables connect directly;
+  - Foundry's process gets the variables and `NODE_USE_ENV_PROXY=1`, and a Node child with that
+    environment sends its `fetch` to `api.foundryvtt.com` through the proxy.
+  Not tried: OpsTend's squid, a download that completes through a proxy, and the real Foundry
+  signing a license through it. That proof comes on the production table after the release.
 - The image, the OpsTend adapter and the installer are tried by the delivery
   ([delivery-tried.md](delivery-tried.md)).

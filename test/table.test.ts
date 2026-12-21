@@ -306,6 +306,26 @@ test("the table opens no TCP port, ss lists its socket with the child's pid, and
   }
 });
 
+test("Foundry gets the outbound proxy: HTTP(S)_PROXY, NO_PROXY and NODE_USE_ENV_PROXY=1", { timeout: 60_000 }, async () => {
+  const { layout } = setup();
+  const table = new Table(1, layout, RELEASE, KEY, { readyMs: 20_000 });
+  const extra = { HTTPS_PROXY: "http://egress.test:3128", HTTP_PROXY: "http://egress.test:3128", NO_PROXY: "localhost,127.0.0.1" };
+  Object.assign(process.env, extra);
+  try {
+    await table.start();
+  } finally {
+    for (const name of Object.keys(extra)) delete process.env[name];
+  }
+  try {
+    await until("the fake's env line", () => table.log().some((l) => l.includes("fake-env ")));
+    const line = table.log().find((l) => l.includes("fake-env "))!;
+    const names = line.slice(line.indexOf("fake-env ") + 9).split(",");
+    for (const name of ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"]) assert.ok(names.includes(name), `${name} was not passed on`);
+  } finally {
+    await table.stop();
+  }
+});
+
 test("Foundry gets only the environment a Node program needs: no portal settings, no Directory token, nothing else", { timeout: 60_000 }, async () => {
   const { layout } = setup();
   const table = new Table(1, layout, RELEASE, KEY, { readyMs: 20_000 });
@@ -321,7 +341,10 @@ test("Foundry gets only the environment a Node program needs: no portal settings
     const line = table.log().find((l) => l.includes("fake-env "))!;
     const names = line.slice(line.indexOf("fake-env ") + 9).split(",");
     for (const name of ["PATH", "LC_ALL", "TZ", "NODE_ENV"]) assert.ok(names.includes(name), `${name} was not passed on`);
-    for (const name of names) assert.match(name, /^(PATH|HOME|LANG|LC_\w+|TZ|TMPDIR|NODE_\w+|FAKE_FOUNDRY_\w+)$/, `${name} was passed on`);
+    // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; the portal does not pass it on.
+    for (const name of names.filter((n) => !(process.platform === "darwin" && n === "__CF_USER_TEXT_ENCODING"))) {
+      assert.match(name, /^(PATH|HOME|LANG|LC_\w+|TZ|TMPDIR|NODE_\w+|FAKE_FOUNDRY_\w+)$/, `${name} was passed on`);
+    }
     assert.ok(!line.includes("directory-token-in-the-env"), "a value was logged");
   } finally {
     await table.stop();

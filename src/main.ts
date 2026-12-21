@@ -10,6 +10,7 @@ import { oidcWarnings } from "./auth/oidc.ts";
 import { BRAND_DIR, readBrand } from "./brand.ts";
 import { CampaignStore } from "./campaigns.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
+import { useEnvProxy } from "./egress.ts";
 import { exitWhenDrained } from "./exit.ts";
 import { clearStale, type Command, ControlError, controlPath, serveControl } from "./control.ts";
 import { repeatedKeysLine } from "./foundry/license.ts";
@@ -155,6 +156,10 @@ async function main(): Promise<void> {
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
   portalLog.line("starting");
+  // The outbound proxy OpsTend gives (src/egress.ts); its URL is never logged.
+  const egress = useEnvProxy();
+  if (egress === "proxy") portalLog.line("egress: outbound requests go through the proxy from HTTPS_PROXY or HTTP_PROXY, NO_PROXY excepted");
+  if (egress === "invalid") portalLog.line("egress: HTTPS_PROXY or HTTP_PROXY is not an http(s) URL; outbound requests connect directly");
   try {
     running = await start(loadConfig(process.env), portalLog);
     ready(running);
