@@ -21,8 +21,11 @@ folder names the placeholder `:unreleased`; only a release's copy can be install
 
 Settings are those of the design's interface I2 with the same names, each in the
 variable `TABLETOP_<NAME>`. Secrets: `license_keys`, `foundry_username`,
-`foundry_password`, `admin_password` (entered by the owner), `portal_key` (made by
-OpsTend) and `oidc_client_secret`. The `ldap_*` settings are left out: under OpsTend the
+`foundry_password` (entered by the owner), `admin_password` and `portal_key` (made by
+OpsTend when left empty) and `oidc_client_secret`. An OpsTend administrator reveals the
+emergency password under **Generated secrets** on the application's page, recorded in the
+audit log, for the day the Directory cannot be reached. `admin_groups` (default
+`opstend-admins`) names the Directory groups whose direct members run the portal. The `ldap_*` settings are left out: under OpsTend the
 Directory comes from `uses`.
 
 ## What only the owner does
@@ -56,15 +59,17 @@ And, as for any application that signs in through the fleet:
 
 3. In the Directory panel, add the group `tabletop` and add its members to it directly:
    members of a subgroup do not count. They also need to be able to sign in to the
-   identity service. The Directory's own `admin` cannot sign in to the portal (`admin`
-   and `tabletop-portal` are reserved names).
+   identity service. The admins come from `admin_groups` (`opstend-admins` unless you
+   change it); add no one to `tabletop` only to make them an admin. The Directory's own
+   `admin` cannot sign in to the portal (`admin` and `tabletop-portal` are reserved
+   names).
 4. Run the identity service's action `client-key-add tabletop
    https://<portal name>/signin/oidc/callback`, and enter the issuer, client id and
    secret it prints as `oidc_issuer`, `oidc_client_id` and `oidc_client_secret`. The
    portal needs `preferred_username` in the ID token (authentik's `profile` scope gives
    it) and an RS256 or ES256 signature (`client-key-add` makes an asymmetric key); both
    show at the first sign-in.
-5. Sign in to the portal as `admin` and accept Foundry's license agreement for each
+5. Sign in to the portal as any admin and accept Foundry's license agreement for each
    table. The portal never accepts it alone.
 
 ## In OpsTend's sandbox

@@ -20,6 +20,7 @@ sandbox_env() {
     echo "TABLETOP_PORTAL_KEY=$(hex48)"
     echo "TABLETOP_FOUNDRY_VERSION=14.371"
     echo "TABLETOP_GROUP=tabletop"
+    echo "TABLETOP_ADMIN_GROUPS=opstend-admins"
     echo "TABLETOP_MEMBERSHIP_REFRESH_MINUTES=15"
   } > "$1"
   chmod 600 "$1"

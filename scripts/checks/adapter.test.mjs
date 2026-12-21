@@ -19,7 +19,7 @@ const settings = new Map((adapter.settings ?? []).map((s) => [s.name, s]));
 // fixed in the image (port, data_dir, cache_dir).
 const I2 = [
   "license_keys", "foundry_username", "foundry_password", "foundry_version", "admin_password",
-  "portal_key", "public_url", "group", "trusted_proxies", "oidc_issuer", "oidc_client_id",
+  "portal_key", "public_url", "group", "admin_groups", "trusted_proxies", "oidc_issuer", "oidc_client_id",
   "oidc_client_secret", "membership_refresh_minutes",
 ];
 const SECRETS = [
@@ -72,11 +72,13 @@ describe("the OpsTend adapter", () => {
     for (const [name, s] of settings) assert.equal(s.env, `TABLETOP_${name.toUpperCase()}`, name);
   });
 
-  it("keeps secrets secret: no default, only portal_key generated", () => {
+  it("keeps secrets secret: no default, portal_key and admin_password generated", () => {
     for (const [name, s] of settings) {
       assert.equal(s.type === "secret", SECRETS.includes(name), `${name} type`);
       if (s.type === "secret") assert.equal(s.default, undefined, `${name} default`);
-      assert.equal(Boolean(s.generate), name === "portal_key", `${name} generate`);
+      // design-admins.md: OpsTend makes the emergency password (48 characters, over the
+      // portal's 16), revealed only by an administrator.
+      assert.equal(Boolean(s.generate), ["portal_key", "admin_password"].includes(name), `${name} generate`);
     }
     for (const name of ["license_keys", "foundry_username", "foundry_password", "admin_password", "portal_key"]) {
       assert.equal(settings.get(name).required, true, `${name} required`);
@@ -91,6 +93,9 @@ describe("the OpsTend adapter", () => {
   it("has the defaults of I2", () => {
     assert.equal(settings.get("foundry_version").default, "14.371");
     assert.equal(settings.get("group").default, "tabletop");
+    assert.equal(settings.get("admin_groups").default, "opstend-admins");
+    assert.equal(settings.get("admin_groups").type, "string");
+    assert.notEqual(settings.get("admin_groups").required, true);
     assert.equal(settings.get("membership_refresh_minutes").default, 15);
     assert.equal(settings.get("membership_refresh_minutes").type, "number");
   });
@@ -128,6 +133,9 @@ describe("the OpsTend adapter", () => {
     assert.match(notes, /allowed hosts/);
     assert.match(notes, /client-key-add tabletop/);
     assert.match(notes, /group tabletop/i);
+    // design-admins.md: any admin accepts the license agreement, not only admin.
+    assert.match(notes, /Any admin of the portal/);
+    assert.doesNotMatch(notes, /as admin\b/);
   });
 
   it("has actions only through dist/ctl.js, with an absolute program", () => {
