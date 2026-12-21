@@ -1,6 +1,11 @@
 import type { Campaign, Role } from "./campaigns.ts";
 
 export type Person = { uid: string; name: string; admin: boolean };
+
+// The emergency admin signs in with the admin password as `admin`, a uid no Directory person
+// may have. Admins from Directory groups are people with admin set (docs/design-admins.md).
+export const EMERGENCY_UID = "admin";
+export const isEmergencyAdmin = (p: Pick<Person, "uid" | "admin">): boolean => p.admin && p.uid === EMERGENCY_UID;
 // blocked: why a table without a running campaign cannot be loaded now. busy: a process the
 // portal did not start holds it; memory: it is beyond maxTables(); setup: the release, dnd5e or
 // its license is not ready (the admin page says which); loading, stopping: a campaign is being

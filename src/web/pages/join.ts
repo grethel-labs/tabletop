@@ -3,7 +3,7 @@
 // table manager keeps the session as this person's: the proxy forwards it for nobody else.
 import type { FastifyInstance } from "fastify";
 import { JoinRefused } from "../../foundry/live.ts";
-import { canPlay, canSee } from "../../rules.ts";
+import { canPlay, canSee, isEmergencyAdmin } from "../../rules.ts";
 import { message } from "../html.ts";
 import { personOf, viewer, type Web } from "../context.ts";
 
@@ -16,7 +16,7 @@ export function joinRoutes(app: FastifyInstance, web: Web): void {
     const p = personOf(s);
     const c = web.campaigns.get(req.params.id);
     if (!c || !canSee(p, c)) return web.send(reply, 404, message("Not found", "There is nothing here.", viewer(s)));
-    if (p.admin) {
+    if (isEmergencyAdmin(p)) {
       return web.send(reply, 403, message("Refused", "The emergency admin does not play. Sign in as a person to join.", viewer(s)));
     }
     const t = (await web.tables.views()).find((v) => v.campaignId === c.id);

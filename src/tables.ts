@@ -11,7 +11,7 @@ import { Table, cleanStale, type TableOptions } from "./foundry/table.ts";
 import { syncStopped, type DesiredUser } from "./foundry/users.ts";
 import type { Layout } from "./layout.ts";
 import { type TableOps, TableRefused } from "./ports.ts";
-import { canLoad, canPlay, canSee, canUnload, foundryRole, type LoadDecision, type Person, type TableView } from "./rules.ts";
+import { canLoad, canPlay, canSee, canUnload, foundryRole, isEmergencyAdmin, type LoadDecision, type Person, type TableView } from "./rules.ts";
 
 const MIB = 2 ** 20;
 // Foundry sessions kept per person and table: a few devices each; older ones are forgotten.
@@ -68,6 +68,9 @@ export class TableManager implements TableOps {
   readonly #players = new Map<number, Map<string, string>>();
   // Per table: why its running world's users may not match the campaign (a failed live update).
   readonly #warnings = new Map<number, string>();
+  // Admins from Directory groups who joined table n's world without being members (uid to name):
+  // Gamemasters there until the table is unloaded or they leave the admin groups.
+  readonly #guests = new Map<number, Map<string, string>>();
   readonly #watchers: (() => void)[] = [];
   // Starts read shared/ (their package copy); installs change it.
   readonly #shared = new ReadWriteLock();
@@ -157,13 +160,14 @@ export class TableManager implements TableOps {
       if (!decision.ok) throw new TableRefused(REFUSALS[decision.reason]);
       this.#holds.set(n, { campaignId, phase: "loading" });
       this.#players.delete(n);
+      this.#guests.delete(n);
       this.#warnings.delete(n);
       this.#changed();
       let stopped = false;
       try {
         await table.stop();
         stopped = true;
-        await syncStopped(resolve(this.layout.campaigns, campaignId, "world"), campaignId, this.cfg.portalKey, this.#desired(c));
+        await syncStopped(resolve(this.layout.campaigns, campaignId, "world"), campaignId, this.cfg.portalKey, this.#desired(c, n));
         await this.#shared.read(() => table.start(campaignId));
       } catch (e) {
         this.#holds.delete(n);
@@ -196,6 +200,7 @@ export class TableManager implements TableOps {
       // Not running while it stops: the exit that follows is no crash.
       this.#holds.set(n, { campaignId: current, phase: "stopping" });
       this.#players.delete(n);
+      this.#guests.delete(n);
       this.#warnings.delete(n);
       this.#changed();
       try {
@@ -235,7 +240,7 @@ export class TableManager implements TableOps {
         const c = this.campaigns.get(campaignId);
         if (!c) return;
         try {
-          await syncLive(this.#tables.get(n)!, campaignId, this.cfg.portalKey, this.#desired(c));
+          await syncLive(this.#tables.get(n)!, campaignId, this.cfg.portalKey, this.#desired(c, n));
         } catch (e) {
           this.#warnings.set(n, `the portal could not update the users of the running world: ${reason(e, this.cfg.portalKey)}`);
           // The world's portal user has the hash of an earlier portal key: the next load syncs it.
@@ -254,18 +259,35 @@ export class TableManager implements TableOps {
   // Joins under table n's lock, so no load or member change runs in between; the session is kept
   // as p's for this table (the proxy forwards it only for p). A member Foundry refuses (their
   // password was changed in Foundry) gets the derived password back once, and the join is tried
-  // again; a second refusal is the JoinRefused the caller gets.
+  // again; a second refusal is the JoinRefused the caller gets. An admin from a Directory group
+  // who is not a member gets a Gamemaster user of their own first, as the emergency admin's
+  // `admin` user is (docs/design-admins.md); a member admin joins in their campaign role.
   join(p: Person, campaignId: string, n: number): Promise<string> {
     return this.#locked(n, async () => {
       const table = this.#tables.get(n);
       const c = this.campaigns.get(campaignId);
       if (!table || !c || this.loaded(n) !== campaignId) throw new TableRefused("This campaign is not loaded at a table. Load it first.");
       if (!canPlay(p, { n, campaignId, users: 0 }, c)) throw new TableRefused("Only members of this campaign join it.");
+      if (isEmergencyAdmin(p)) throw new TableRefused("The emergency admin does not play. Sign in as a person to join.");
+      const role = Object.hasOwn(c.members, p.uid) ? c.members[p.uid] : undefined;
+      const guests = this.#guests.get(n) ?? new Map<string, string>();
+      if (p.admin && role !== "gm" && role !== "player" && !guests.has(p.uid)) {
+        guests.set(p.uid, p.name);
+        this.#guests.set(n, guests);
+        try {
+          await syncLive(table, campaignId, this.cfg.portalKey, this.#desired(c, n));
+        } catch (e) {
+          guests.delete(p.uid);
+          throw e;
+        }
+        this.#log(`table ${n}: ${campaignId}: ${p.uid} joins as an admin`);
+        this.#audit(p.uid, "admin-join", n, campaignId);
+      }
       let session: string;
       try {
         session = await serverJoin(table, p.uid, campaignId, this.cfg.portalKey);
       } catch (e) {
-        if (!(e instanceof JoinRefused) || p.admin) throw e;
+        if (!(e instanceof JoinRefused)) throw e;
         this.#log(`table ${n}: ${campaignId}: the join of ${p.uid} was refused; their password in the world is set back to the portal's`);
         try {
           await resetPassword(table, campaignId, this.cfg.portalKey, p.uid);
@@ -282,6 +304,39 @@ export class TableManager implements TableOps {
       sessions.set(session, p.uid);
       return session;
     });
+  }
+
+  // Admins who joined a table as one and no longer pass keep (they left the admin groups) are
+  // blocked in its running world, and their Foundry sessions there are forgotten. Tries every
+  // table; rejects after, naming the tables whose world could not be updated.
+  async dropGuests(keep: (uid: string) => boolean): Promise<void> {
+    const failed: number[] = [];
+    for (const n of [...this.#guests.keys()]) {
+      try {
+        await this.#locked(n, async () => {
+          const guests = this.#guests.get(n);
+          const gone = [...(guests?.keys() ?? [])].filter((uid) => !keep(uid));
+          if (!guests || gone.length === 0) return;
+          for (const uid of gone) guests.delete(uid);
+          const sessions = this.#players.get(n);
+          for (const [id, uid] of sessions ?? []) if (gone.includes(uid)) sessions!.delete(id);
+          this.#changed();
+          const campaignId = this.loaded(n);
+          const c = campaignId && this.campaigns.get(campaignId);
+          if (!campaignId || !c) return;
+          try {
+            await syncLive(this.#tables.get(n)!, campaignId, this.cfg.portalKey, this.#desired(c, n));
+          } catch (e) {
+            this.#warnings.set(n, `the portal could not update the users of the running world: ${reason(e, this.cfg.portalKey)}`);
+            throw e;
+          }
+          for (const uid of gone) this.#log(`table ${n}: ${campaignId}: ${uid} is no longer an admin; blocked in the running world`);
+        });
+      } catch {
+        failed.push(n);
+      }
+    }
+    if (failed.length > 0) throw new Error(`table${failed.length > 1 ? "s" : ""} ${failed.join(", ")} not updated`);
   }
 
   playerOf(n: number, session: string): string | undefined {
@@ -352,6 +407,7 @@ export class TableManager implements TableOps {
     if (hold?.phase !== "running" || table.pid !== undefined) return;
     this.#holds.delete(n);
     this.#players.delete(n);
+    this.#guests.delete(n);
     this.#warnings.delete(n);
     this.#changed();
     const exit = table.lastExit ?? { code: null, signal: null };
@@ -367,9 +423,14 @@ export class TableManager implements TableOps {
     return (await this.#tables.get(n)!.status()).users;
   }
 
-  // Every member, a removed one as role 0 so that the world blocks them.
-  #desired(c: Campaign): DesiredUser[] {
-    return Object.entries(c.members).map(([uid, role]) => ({ uid, name: this.#names(uid) ?? uid, role: foundryRole(role) }));
+  // Every member, a removed one as role 0 so that the world blocks them; and the admins who joined
+  // table n without being members, as Gamemasters.
+  #desired(c: Campaign, n: number): DesiredUser[] {
+    const members = Object.entries(c.members).map(([uid, role]) => ({ uid, name: this.#names(uid) ?? uid, role: foundryRole(role) }));
+    const guests = [...(this.#guests.get(n) ?? [])]
+      .filter(([uid]) => !members.some((m) => m.uid === uid && m.role !== 0))
+      .map(([uid, name]) => ({ uid, name: this.#names(uid) ?? name, role: 4 as const }));
+    return [...members.filter((m) => !guests.some((g) => g.uid === m.uid)), ...guests];
   }
 
   // An audit line for something done to table n outside a load or unload (a license reset).

@@ -119,3 +119,10 @@ objectClass: groupOfNames
 cn: outside
 member: uid=tabletop-reader,cn=sysaccounts,cn=etc,dc=example,dc=test
 member: cn=other,cn=groups,cn=accounts,dc=example,dc=test
+
+# Admins (docs/design-admins.md): carol only here, bob here and in tabletop.
+dn: cn=fleet-admins,cn=groups,cn=accounts,dc=example,dc=test
+objectClass: groupOfNames
+cn: fleet-admins
+member: uid=carol,cn=users,cn=accounts,dc=example,dc=test
+member: uid=bob,cn=users,cn=accounts,dc=example,dc=test

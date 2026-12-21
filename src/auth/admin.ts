@@ -1,8 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Config } from "../config.ts";
-import type { Person } from "../rules.ts";
-
-const ADMIN_UID = "admin";
+import { EMERGENCY_UID as ADMIN_UID, type Person } from "../rules.ts";
 
 // Directory people with these uids are never admitted: the emergency admin and the portal's own
 // Foundry user would collide with them (FreeIPA ships a person `admin`).

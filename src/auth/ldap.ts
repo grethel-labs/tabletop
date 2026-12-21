@@ -21,6 +21,22 @@ export class LdapUnavailable extends Error {
   }
 }
 
+// A group that does not exist (ldapMembers). Still an LdapUnavailable: the players' group fails
+// closed; an admin group that is missing counts as empty (docs/design-admins.md).
+export class GroupNotFound extends LdapUnavailable {
+  constructor(readonly group: string) {
+    super("the group was not found");
+    this.name = "GroupNotFound";
+  }
+}
+
+// Who is let in: direct members of `group` or of one of `adminGroups`; admins: direct members
+// of one of `adminGroups`.
+export interface Access {
+  group: string;
+  adminGroups: readonly string[];
+}
+
 const TIMEOUT_MS = 5000;
 
 // A failed bind as the person that means "this person may not sign in": a wrong password, or
@@ -155,7 +171,7 @@ async function readGroup(c: Client, cfg: LdapConfig, group: string): Promise<Ent
 
 // Membership is decided by the server comparing DNs, so case and spacing do not matter.
 // A group that does not exist refuses everybody; the log line tells it from a plain "no".
-async function isMemberOf(c: Client, cfg: LdapConfig, group: string, dn: string): Promise<boolean> {
+async function isMemberOf(c: Client, cfg: LdapConfig, group: string, dn: string, admin = false): Promise<boolean> {
   try {
     const { searchEntries } = await c.search(groupDn(cfg, group), {
       scope: "base",
@@ -165,16 +181,29 @@ async function isMemberOf(c: Client, cfg: LdapConfig, group: string, dn: string)
     return searchEntries.length > 0;
   } catch (e) {
     if (!(e instanceof NoSuchObjectError)) throw e;
-    console.warn("ldap: the sign-in group was not found, refusing everybody");
+    console.warn(admin ? `ldap: the admin group ${group} was not found; it counts as empty` : "ldap: the sign-in group was not found, refusing everybody");
     return false;
   }
 }
 
-// null: not a member, unknown, locked, reserved or a wrong password. Throws LdapUnavailable
-// when the directory cannot answer.
+// Whether the person at dn is a direct member of the players' group, and of any admin group.
+async function accessOf(c: Client, cfg: LdapConfig, access: Access, dn: string): Promise<{ member: boolean; admin: boolean }> {
+  const member = await isMemberOf(c, cfg, access.group, dn);
+  let admin = false;
+  for (const g of access.adminGroups) {
+    if (await isMemberOf(c, cfg, g, dn, true)) {
+      admin = true;
+      break;
+    }
+  }
+  return { member, admin };
+}
+
+// null: in neither group, unknown, locked, reserved or a wrong password. A direct member of an
+// admin group is an admin. Throws LdapUnavailable when the directory cannot answer.
 export async function ldapSignIn(
   cfg: LdapConfig,
-  group: string,
+  access: Access,
   uid: string,
   password: string,
 ): Promise<Person | null> {
@@ -182,7 +211,7 @@ export async function ldapSignIn(
   const found = await asService(cfg, async (c) => {
     const entry = await findUser(c, cfg, uid);
     if (!entry || isReservedUid(first(entry.uid) ?? "")) return undefined;
-    return { entry, member: await isMemberOf(c, cfg, group, entry.dn) };
+    return { entry, ...(await accessOf(c, cfg, access, entry.dn)) };
   });
   if (!found) return null;
 
@@ -195,7 +224,22 @@ export async function ldapSignIn(
   } finally {
     await close(user);
   }
-  return found.member ? (personOf(found.entry) ?? null) : null;
+  if (!found.member && !found.admin) return null;
+  const p = personOf(found.entry);
+  return p ? { ...p, admin: found.admin } : null;
+}
+
+// The exact uid's standing now: in the players' group, and an admin. Reserved and unknown uids
+// are neither.
+export async function ldapAccess(cfg: LdapConfig, access: Access, uid: string): Promise<{ member: boolean; admin: boolean }> {
+  const none = { member: false, admin: false };
+  if (uid === "" || isReservedUid(uid)) return none;
+  return asService(cfg, async (c) => {
+    const entry = await findUser(c, cfg, uid);
+    const found = entry && first(entry.uid);
+    if (!entry || found !== uid || isReservedUid(found)) return none;
+    return accessOf(c, cfg, access, entry.dn);
+  });
 }
 
 export async function ldapIsMember(cfg: LdapConfig, group: string, uid: string): Promise<boolean> {
@@ -216,7 +260,7 @@ export async function ldapIsMember(cfg: LdapConfig, group: string, uid: string):
 export async function ldapMembers(cfg: LdapConfig, group: string): Promise<Person[]> {
   return asService(cfg, async (c) => {
     const entry = await readGroup(c, cfg, group);
-    if (!entry) throw new LdapUnavailable("the group was not found");
+    if (!entry) throw new GroupNotFound(group);
     const raw = entry.member;
     const values = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map(String);
     const dns = values.filter((dn) => isUnder(dn, cfg.userBase));

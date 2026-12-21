@@ -1,10 +1,12 @@
 // Signed cookies: the portal session, the sign-in form's CSRF token and the OIDC round trip.
 // A value is base64url(JSON) "." base64url(HMAC-SHA256), each kind under its own key
-// HKDF(portalKey, kind). The admin's session has its own key, salted with a hash of the admin
-// password: a new admin password ends every admin session. Nothing in them is secret from the
+// HKDF(portalKey, kind). The emergency admin's session has its own key, salted with a hash of the
+// admin password: a new admin password ends every emergency admin session. A person's session,
+// a Directory admin's included, is under the session key; the refresh ends it when they leave. Nothing in them is secret from the
 // browser; they only cannot be forged.
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
-import type { Person } from "../rules.ts";
+import { isReservedUid } from "../auth/admin.ts";
+import { EMERGENCY_UID, type Person } from "../rules.ts";
 
 export const SESSION_MS = 12 * 3600_000;
 export const SIGNIN_FORM_MS = 3600_000;
@@ -30,6 +32,7 @@ export interface OidcRound {
 }
 
 // "admin": a session whose person is the emergency admin, in the same cookie as "session".
+// "session": a person's, admin (from a Directory group) or not.
 type Kind = "session" | "admin" | "signin" | "oidc";
 
 interface CookieSpec {
@@ -72,10 +75,11 @@ const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFin
 const isSession = (v: Record<string, unknown>): boolean =>
   isStr(v.uid) && isStr(v.name) && typeof v.admin === "boolean" && isStr(v.csrf) && isNum(v.exp) && (v.iat === undefined || isNum(v.iat));
 
-// A person's session under the session key, the admin's only under the admin key.
+// A person's session under the session key, never for a reserved uid; the emergency admin's only
+// under the admin key.
 const VALID: Record<Kind, (v: Record<string, unknown>) => boolean> = {
-  session: (v) => isSession(v) && v.admin === false,
-  admin: (v) => isSession(v) && v.admin === true,
+  session: (v) => isSession(v) && !isReservedUid(v.uid as string),
+  admin: (v) => isSession(v) && v.admin === true && v.uid === EMERGENCY_UID,
   signin: (v) => isStr(v.csrf) && isNum(v.exp),
   oidc: (v) => isStr(v.state) && isStr(v.verifier) && isStr(v.nonce) && isNum(v.exp),
 };
@@ -148,7 +152,7 @@ export class Cookies {
   }
 
   issueSession(p: Person): string {
-    return this.issue(p.admin ? "admin" : "session", { uid: p.uid, name: p.name, admin: p.admin, csrf: newToken(), iat: this.now() });
+    return this.issue(p.admin && p.uid === EMERGENCY_UID ? "admin" : "session", { uid: p.uid, name: p.name, admin: p.admin, csrf: newToken(), iat: this.now() });
   }
 
   signInForm(header: string | undefined): SignInForm | undefined {
