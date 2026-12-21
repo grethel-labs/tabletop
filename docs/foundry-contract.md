@@ -212,3 +212,13 @@ a system or module folder cannot be read-only or shared by two running tables (t
   `raw.githubusercontent.com`), then `release-assets.githubusercontent.com` or
   `objects.githubusercontent.com`.
 - Image build only: `nodejs.org`.
+- Through the outbound proxy. Under OpsTend every request leaves through its egress proxy,
+  given as `HTTPS_PROXY`, `HTTP_PROXY` (also lower case) and `NO_PROXY`. Node's `fetch` ignores
+  them by default.
+  - The portal sets a proxy-aware global dispatcher (undici `EnvHttpProxyAgent`) when one is
+    set, in `src/egress.ts`. That covers the downloads above and the OIDC discovery.
+  - Foundry's process gets the same variables and `NODE_USE_ENV_PROXY=1`. Foundry 14.371 makes
+    its calls to `api.foundryvtt.com` (license, update check, packages, downloader) with Node's
+    global `fetch` (`common/utils/http.mjs`), which Node 24 then sends through the proxy. Its
+    only `https.request` is the IP discovery, which `--noipdiscovery` turns off. Read in the
+    code; not yet tried against the real site.
