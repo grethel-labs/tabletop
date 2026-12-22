@@ -9,6 +9,8 @@ these again before the new build is allowed.
 - Node.js `>=24.22.3 <25` or `>=26.13.1 <27`. The spike used 24.24.0.
 - Release: `FoundryVTT-Node-<build>.zip`, unpacked so `main.js` is at the top. Never under
   a path with a dot segment (Express `sendFile` refuses it; the EULA dialog breaks).
+  The 14.371 zip holds 12 symlinks, all npm's command links in `node_modules/.bin/`. The
+  portal leaves them out and refuses a zip with a link anywhere else.
 - dnd5e: `release-6.1.2` (`compatibility.minimum` `14.367`, `verified` `14`).
 
 ## One table

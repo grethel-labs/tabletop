@@ -146,6 +146,34 @@ test("a zip with an absolute path or a symlink is refused", async () => {
   }
 });
 
+test("npm's links in node_modules/.bin are left out, as Foundry's own zip has them", async () => {
+  const { layout, site } = setup(makeZip([
+    ...GOOD,
+    { name: "node_modules/crc-32/bin/crc32.njs", data: "// crc32" },
+    { name: "node_modules/.bin/" },
+    { name: "node_modules/.bin/crc32", data: "../crc-32/bin/crc32.njs", mode: 0o120777 },
+    { name: "node_modules/.bin/evil", data: "/etc/passwd", mode: 0o120777 },
+  ]));
+  const { dir } = await ensureRelease(CFG, layout, site.fetch);
+  assert.equal(readFileSync(resolve(dir, "node_modules/crc-32/bin/crc32.njs"), "utf8"), "// crc32");
+  assert.deepEqual(readdirSync(resolve(dir, "node_modules/.bin")), [], "no link is written, wherever it points");
+});
+
+test("a link anywhere else, or another special file in node_modules/.bin, is refused", async () => {
+  for (const bad of [
+    { name: "node_modules/crc32", data: "crc-32", mode: 0o120777 },
+    { name: "node_modules/.bin/a/b", data: "../../x", mode: 0o120777 },
+    { name: "dist/node_modules/.bin/x", data: "../x", mode: 0o120777 },
+    { name: "node_modules/.bin/pipe", mode: 0o010644 },
+    { name: "node_modules/.bin/dir/", data: "../x", mode: 0o120777 },
+  ]) {
+    const { layout, site } = setup(makeZip([...GOOD, bad]));
+    const err = await refused(ensureRelease(CFG, layout, site.fetch), "zip");
+    assert.match(err.message, /not a plain file or folder/, bad.name);
+    assert.deepEqual(readdirSync(layout.cache).sort(), ["downloads"]);
+  }
+});
+
 test("a zip whose package.json is another build is refused", async () => {
   const { layout, site } = setup(makeZip([{ name: "main.js", data: "// main" }, { name: "package.json", data: PACKAGE(370) }]));
   const err = await refused(ensureRelease(CFG, layout, site.fetch), "zip");
