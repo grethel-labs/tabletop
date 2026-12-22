@@ -16,6 +16,11 @@ export class ZipError extends Error {
 const S_IFMT = 0o170000;
 const S_IFREG = 0o100000;
 const S_IFDIR = 0o040000;
+const S_IFLNK = 0o120000;
+
+// npm's command links. Foundry's own zip has them and nothing Foundry runs uses them, so a
+// link there is left out. It is never written, so where it points does not matter.
+const NPM_LINK = /^node_modules\/\.bin\/[^/]+$/;
 
 // A safe entry name: relative, "/"-separated, no "." or ".." or empty segments.
 function checkName(name: string): string | null {
@@ -51,6 +56,7 @@ async function list(zip: ZipFile): Promise<Item[]> {
       if (problem) throw new ZipError(`the zip has ${problem}`);
       const type = (entry.externalFileAttributes >>> 16) & S_IFMT;
       const dir = name.endsWith("/");
+      if (type === S_IFLNK && NPM_LINK.test(name)) continue;
       if (type !== 0 && type !== (dir ? S_IFDIR : S_IFREG)) {
         throw new ZipError(`the zip has ${JSON.stringify(name)}, which is not a plain file or folder`);
       }

@@ -157,8 +157,10 @@ On the real Foundry or the real services, these are only covered by tests agains
 fixtures:
 - The EULA step on `/admin` and signing a new table's license. The owner accepts the EULA,
   and the only key's table was signed before.
-- The release download from foundryvtt.com (tested against a fake site) and a release upload
-  of real size over HTTP (tested with small zips).
+- A Foundry release the portal unpacked itself, started. On 2026-12-22 portal 0.2.1 took the
+  real 14.371 zip in production, by download and by upload, and refused it for npm's links
+  in `node_modules/.bin/`. With those left out, the same zip unpacks with the portal's code
+  on a Mac (20,172 files, no links); it was not started from there.
 - OIDC (tested against an in-process `oidc-provider`), FreeIPA and authentik, and
   `OPSTEND_DIRECTORY_*` against a real OpsTend.
 - Module installs from GitHub.
